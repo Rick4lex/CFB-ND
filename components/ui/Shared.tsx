@@ -7,9 +7,13 @@ import {
   forwardRef, 
   useId, 
   useEffect, 
+  useLayoutEffect,
+  useMemo,
+  useCallback,
   Children, 
   isValidElement, 
   cloneElement,
+  Fragment,
   type InputHTMLAttributes,
   type ButtonHTMLAttributes,
   type TextareaHTMLAttributes,
@@ -18,9 +22,11 @@ import {
   type ThHTMLAttributes,
   type TdHTMLAttributes,
   type ReactElement,
-  type ReactNode
+  type ReactNode,
+  type CSSProperties
 } from 'react';
-import { ChevronDown, ChevronUp, Check, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { ChevronDown, Check, X, Search } from 'lucide-react';
 import { Controller, FormProvider, useFormContext } from 'react-hook-form';
 
 // --- Base Components ---
@@ -194,8 +200,8 @@ export const DialogDescription = forwardRef<HTMLParagraphElement, HTMLAttributes
 DialogDescription.displayName = "DialogDescription"
 
 export const Dialog = ({ open, onOpenChange, children }: any) => {
-    let trigger = null;
-    let content = null;
+    let trigger: ReactElement | null = null;
+    let content: ReactElement | null = null;
 
     Children.forEach(children, (child) => {
         if (isValidElement(child)) {
@@ -260,8 +266,8 @@ export const SheetDescription = forwardRef<HTMLParagraphElement, HTMLAttributes<
 SheetDescription.displayName = "SheetDescription"
 
 export const Sheet = ({ open, onOpenChange, children }: any) => {
-    let trigger = null;
-    let content = null;
+    let trigger: ReactElement | null = null;
+    let content: ReactElement | null = null;
 
     Children.forEach(children, (child) => {
         if (isValidElement(child)) {
@@ -289,24 +295,132 @@ export const Sheet = ({ open, onOpenChange, children }: any) => {
 };
 
 
+// --- Select Helpers ---
+const normalizeSearchText = (text: string) =>
+    text
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim();
+
+const extractTextFromNode = (node: ReactNode): string => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(extractTextFromNode).join(' ');
+    if (isValidElement(node)) {
+        return extractTextFromNode((node.props as any)?.children);
+    }
+    return '';
+};
+
+const collectSelectItemsMeta = (
+    nodes: ReactNode,
+    labelsMap: Map<string, ReactNode>,
+    orderedValues: string[]
+) => {
+    Children.forEach(nodes, (child) => {
+        if (!isValidElement(child)) return;
+        const typeAny = child.type as any;
+        const propsAny = child.props as any;
+        if (typeAny?.displayName === 'SelectItem') {
+            const val = propsAny?.value !== undefined ? String(propsAny.value) : '';
+            labelsMap.set(val, propsAny?.displayLabel !== undefined ? propsAny.displayLabel : propsAny?.children);
+            orderedValues.push(val);
+            return;
+        }
+        if (propsAny?.children) {
+            collectSelectItemsMeta(propsAny.children, labelsMap, orderedValues);
+        }
+    });
+};
+
+const filterSelectNodes = (
+    nodes: ReactNode,
+    normalizedQuery: string
+): { filtered: ReactNode; matchCount: number; totalCount: number } => {
+    let matchCount = 0;
+    let totalCount = 0;
+
+    const walk = (input: ReactNode): ReactNode => {
+        return Children.map(input, (child) => {
+            if (!isValidElement(child)) return child;
+            const typeAny = child.type as any;
+            const propsAny = child.props as any;
+
+            if (typeAny?.displayName === 'SelectItem') {
+                totalCount += 1;
+                if (!normalizedQuery) {
+                    matchCount += 1;
+                    return child;
+                }
+                const haystack = normalizeSearchText(
+                    `${propsAny?.textValue ?? ''} ${propsAny?.displayLabel ?? ''} ${extractTextFromNode(propsAny?.children)}`
+                );
+                if (haystack.includes(normalizedQuery)) {
+                    matchCount += 1;
+                    return child;
+                }
+                return null;
+            }
+
+            if (child.type === Fragment || propsAny?.children) {
+                const walkedChildren = walk(propsAny?.children);
+                return cloneElement(child as ReactElement<any>, {}, walkedChildren);
+            }
+
+            return child;
+        });
+    };
+
+    const filtered = walk(nodes);
+    return { filtered, matchCount, totalCount };
+};
+
 // --- Select ---
 export const SelectContext = createContext<any>(null);
 
-export const Select = ({ children, onValueChange, defaultValue, value }: any) => {
+export const Select = ({ children, onValueChange, defaultValue, value, disabled }: any) => {
     const [open, setOpen] = useState(false);
-    const [selectedValue, setSelectedValue] = useState(value || defaultValue);
+    const [selectedValue, setSelectedValue] = useState<string>(
+        value !== undefined ? String(value) : defaultValue !== undefined ? String(defaultValue) : ''
+    );
+    const triggerRef = useRef<HTMLButtonElement | null>(null);
 
     useEffect(() => {
-        if (value !== undefined) setSelectedValue(value);
+        if (value !== undefined) {
+            setSelectedValue(value === null ? '' : String(value));
+        }
     }, [value]);
 
-    const handleSelect = (val: string) => {
+    useEffect(() => {
+        if (value === undefined && defaultValue !== undefined) {
+            setSelectedValue(defaultValue === null ? '' : String(defaultValue));
+        }
+    }, [defaultValue, value]);
+
+    const { labelsMap, totalItems } = useMemo(() => {
+        const map = new Map<string, ReactNode>();
+        const ordered: string[] = [];
+        collectSelectItemsMeta(children, map, ordered);
+        return { labelsMap: map, totalItems: ordered.length };
+    }, [children]);
+
+    const handleSelect = useCallback((val: string) => {
         setSelectedValue(val);
         onValueChange?.(val);
         setOpen(false);
-    };
+        requestAnimationFrame(() => triggerRef.current?.focus());
+    }, [onValueChange]);
 
-    const contextValue = { open, setOpen, selectedValue, handleSelect };
+    const contextValue = useMemo(() => ({
+        open,
+        setOpen,
+        selectedValue,
+        handleSelect,
+        triggerRef,
+        labelsMap,
+        totalItems,
+        disabled: Boolean(disabled)
+    }), [open, selectedValue, handleSelect, labelsMap, totalItems, disabled]);
 
     return (
         <SelectContext.Provider value={contextValue}>
@@ -315,51 +429,279 @@ export const Select = ({ children, onValueChange, defaultValue, value }: any) =>
     );
 };
 
-export const SelectTrigger = ({ className, children, id }: any) => {
-    const { open, setOpen } = useContext(SelectContext);
+export const SelectTrigger = ({ className = '', children, id, disabled: triggerDisabled }: any) => {
+    const { open, setOpen, triggerRef, disabled: contextDisabled } = useContext(SelectContext);
+    const isDisabled = Boolean(triggerDisabled || contextDisabled);
+
     return (
         <button
+            ref={triggerRef}
             type="button"
             id={id}
-            onClick={() => setOpen(!open)}
-            className={`flex h-11 w-full items-center justify-between rounded-lg border border-input bg-background px-3 py-2 text-base md:text-sm ring-offset-background placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
+            role="combobox"
+            aria-expanded={open}
+            aria-haspopup="listbox"
+            disabled={isDisabled}
+            onClick={() => !isDisabled && setOpen((prev: boolean) => !prev)}
+            onKeyDown={(e) => {
+                if (isDisabled) return;
+                if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
+                    if (!open) {
+                        e.preventDefault();
+                        setOpen(true);
+                    }
+                } else if (e.key === 'Escape' && open) {
+                    e.preventDefault();
+                    setOpen(false);
+                }
+            }}
+            className={`flex h-11 w-full items-center justify-between gap-2 rounded-lg border bg-background px-3 py-2 text-left text-base md:text-sm ring-offset-background transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50 ${
+                open ? 'border-primary ring-2 ring-ring/30' : 'border-input hover:border-primary/50'
+            } ${className}`}
         >
-            {children}
-            <ChevronDown className="h-4 w-4 opacity-50" />
+            <span className="min-w-0 flex-1 truncate">{children}</span>
+            <ChevronDown className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-200 ${open ? 'rotate-180 text-primary' : 'opacity-70'}`} />
         </button>
     );
 };
 
-export const SelectContent = ({ children, className }: any) => {
-    const { open } = useContext(SelectContext);
-    if (!open) return null;
-    return (
-        <div className={`absolute z-50 min-w-[8rem] overflow-hidden rounded-md border bg-popover text-popover-foreground shadow-md animate-in fade-in-0 zoom-in-95 mt-1 w-full max-h-[200px] overflow-y-auto scrollbar-thin ${className}`}>
-            <div className="p-1">{children}</div>
-        </div>
-    );
-};
+export const SelectContent = ({ children, className = '', searchable, searchPlaceholder = 'Buscar opción...' }: any) => {
+    const { open, setOpen, triggerRef, totalItems } = useContext(SelectContext);
+    const contentRef = useRef<HTMLDivElement | null>(null);
+    const searchInputRef = useRef<HTMLInputElement | null>(null);
+    const [searchQuery, setSearchQuery] = useState('');
+    const [positionStyle, setPositionStyle] = useState<CSSProperties>({ visibility: 'hidden' });
+    const [maxListHeight, setMaxListHeight] = useState<number>(280);
 
-export const SelectItem = ({ value, children, className }: any) => {
-    const { selectedValue, handleSelect } = useContext(SelectContext);
-    const isSelected = selectedValue === value;
-    return (
+    const showSearch = searchable !== undefined ? Boolean(searchable) : totalItems >= 6;
+
+    const updatePosition = useCallback(() => {
+        const triggerEl = triggerRef.current;
+        if (!triggerEl) return;
+
+        const rect = triggerEl.getBoundingClientRect();
+        const viewportW = window.innerWidth;
+        const viewportH = window.innerHeight;
+        const margin = 10;
+        const gap = 6;
+
+        const spaceBelow = viewportH - rect.bottom - margin - gap;
+        const spaceAbove = rect.top - margin - gap;
+        const openUpward = spaceBelow < 220 && spaceAbove > spaceBelow;
+        const availableSpace = openUpward ? spaceAbove : spaceBelow;
+
+        const desiredWidth = Math.max(rect.width, 220);
+        const maxWidth = Math.min(viewportW - margin * 2, Math.max(rect.width, 460));
+        const clampedMinWidth = Math.min(desiredWidth, maxWidth);
+
+        let left = rect.left;
+        if (left + clampedMinWidth > viewportW - margin) {
+            left = Math.max(margin, viewportW - clampedMinWidth - margin);
+        }
+        left = Math.max(margin, left);
+
+        const searchReserve = showSearch ? 52 : 8;
+        const computedMaxListH = Math.max(120, Math.min(320, availableSpace - searchReserve));
+        setMaxListHeight(computedMaxListH);
+
+        const style: CSSProperties = {
+            position: 'fixed',
+            left: `${left}px`,
+            minWidth: `${clampedMinWidth}px`,
+            maxWidth: `${maxWidth}px`,
+            zIndex: 9999,
+            visibility: 'visible',
+        };
+
+        if (openUpward) {
+            style.bottom = `${viewportH - rect.top + gap}px`;
+        } else {
+            style.top = `${rect.bottom + gap}px`;
+        }
+
+        setPositionStyle(style);
+    }, [triggerRef, showSearch]);
+
+    useLayoutEffect(() => {
+        if (!open) {
+            setSearchQuery('');
+            return;
+        }
+        updatePosition();
+    }, [open, updatePosition]);
+
+    useEffect(() => {
+        if (!open) return;
+
+        if (showSearch) {
+            const timer = requestAnimationFrame(() => {
+                searchInputRef.current?.focus();
+            });
+            return () => cancelAnimationFrame(timer);
+        }
+    }, [open, showSearch]);
+
+    useEffect(() => {
+        if (!open) return;
+
+        const handleOutsidePointer = (event: MouseEvent | TouchEvent) => {
+            const target = event.target as Node | null;
+            if (!target) return;
+            if (triggerRef.current?.contains(target) || contentRef.current?.contains(target)) {
+                return;
+            }
+            setOpen(false);
+        };
+
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                event.stopPropagation();
+                setOpen(false);
+                triggerRef.current?.focus();
+            }
+        };
+
+        const handleScrollOrResize = (event: Event) => {
+            if (contentRef.current && event.target instanceof Node && contentRef.current.contains(event.target)) {
+                return;
+            }
+            updatePosition();
+        };
+
+        document.addEventListener('mousedown', handleOutsidePointer, true);
+        document.addEventListener('touchstart', handleOutsidePointer, true);
+        document.addEventListener('keydown', handleKeyDown, true);
+        window.addEventListener('resize', handleScrollOrResize);
+        window.addEventListener('scroll', handleScrollOrResize, true);
+
+        return () => {
+            document.removeEventListener('mousedown', handleOutsidePointer, true);
+            document.removeEventListener('touchstart', handleOutsidePointer, true);
+            document.removeEventListener('keydown', handleKeyDown, true);
+            window.removeEventListener('resize', handleScrollOrResize);
+            window.removeEventListener('scroll', handleScrollOrResize, true);
+        };
+    }, [open, setOpen, triggerRef, updatePosition]);
+
+    const { filtered, matchCount, totalCount } = useMemo(() => {
+        const normalized = normalizeSearchText(searchQuery);
+        return filterSelectNodes(children, normalized);
+    }, [children, searchQuery]);
+
+    if (!open || typeof document === 'undefined') return null;
+
+    return createPortal(
         <div
-            onClick={() => handleSelect(value)}
-            className={`relative flex w-full cursor-default select-none items-center rounded-sm py-1.5 pl-8 pr-2 text-sm outline-none hover:bg-accent hover:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 ${isSelected ? 'bg-accent text-accent-foreground' : ''} ${className}`}
+            ref={contentRef}
+            role="listbox"
+            style={positionStyle}
+            onClick={(e) => e.stopPropagation()}
+            className={`rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl ring-1 ring-black/5 dark:ring-white/10 animate-in fade-in-0 zoom-in-95 duration-150 overflow-hidden ${className}`}
         >
-            <span className="absolute left-2 flex h-3.5 w-3.5 items-center justify-center">
-                {isSelected && <Check className="h-4 w-4" />}
-            </span>
-            {children}
-        </div>
+            {showSearch && (
+                <div className="p-2 border-b border-border/70 bg-popover">
+                    <div className="relative flex items-center">
+                        <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 pointer-events-none" />
+                        <input
+                            ref={searchInputRef}
+                            type="text"
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            placeholder={searchPlaceholder}
+                            aria-label={searchPlaceholder}
+                            className="w-full h-9 pl-8 pr-8 rounded-lg border border-input bg-background text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
+                        />
+                        {searchQuery && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setSearchQuery('');
+                                    searchInputRef.current?.focus();
+                                }}
+                                aria-label="Limpiar búsqueda"
+                                className="absolute right-2 p-0.5 rounded text-muted-foreground hover:text-foreground transition-colors"
+                            >
+                                <X className="h-3.5 w-3.5" />
+                            </button>
+                        )}
+                    </div>
+                </div>
+            )}
+
+            <div
+                style={{ maxHeight: `${maxListHeight}px` }}
+                className="overflow-y-auto overscroll-contain p-1.5 space-y-0.5 scrollbar-thin"
+            >
+                {totalCount === 0 ? (
+                    <div className="py-6 px-3 text-center text-sm text-muted-foreground">
+                        No hay opciones disponibles
+                    </div>
+                ) : matchCount === 0 ? (
+                    <div className="py-6 px-3 text-center text-sm text-muted-foreground">
+                        Sin resultados para "{searchQuery}"
+                    </div>
+                ) : (
+                    filtered
+                )}
+            </div>
+
+            {showSearch && totalCount > 0 && (
+                <div className="px-3 py-1.5 border-t border-border/60 bg-muted/30 text-[11px] text-muted-foreground flex items-center justify-between">
+                    <span>
+                        {searchQuery ? `${matchCount} de ${totalCount} opciones` : `${totalCount} opciones disponibles`}
+                    </span>
+                    <span className="hidden sm:inline">Esc para cerrar</span>
+                </div>
+            )}
+        </div>,
+        document.body
     );
 };
+SelectContent.displayName = 'SelectContent';
+
+export const SelectItem = ({ value, children, className = '', disabled }: any) => {
+    const { selectedValue, handleSelect } = useContext(SelectContext);
+    const stringValue = value !== undefined ? String(value) : '';
+    const isSelected = selectedValue === stringValue && stringValue !== '';
+
+    return (
+        <button
+            type="button"
+            role="option"
+            aria-selected={isSelected}
+            disabled={disabled}
+            onClick={() => !disabled && handleSelect(stringValue)}
+            className={`relative flex w-full cursor-pointer select-none items-start rounded-lg py-2.5 pl-9 pr-3 text-left text-sm leading-snug outline-none transition-colors duration-100 whitespace-normal break-words disabled:pointer-events-none disabled:opacity-50 ${
+                isSelected
+                    ? 'bg-primary/15 text-foreground font-semibold'
+                    : 'text-popover-foreground hover:bg-accent/70 hover:text-accent-foreground focus-visible:bg-accent/70'
+            } ${className}`}
+        >
+            <span className="absolute left-2.5 top-2.5 flex h-4 w-4 items-center justify-center">
+                {isSelected && <Check className="h-4 w-4 text-primary stroke-[2.5]" />}
+            </span>
+            <span className="min-w-0 flex-1">{children}</span>
+        </button>
+    );
+};
+SelectItem.displayName = 'SelectItem';
 
 export const SelectValue = ({ placeholder }: any) => {
-    const { selectedValue } = useContext(SelectContext);
-    return <span className="truncate">{selectedValue || placeholder}</span>;
+    const { selectedValue, labelsMap } = useContext(SelectContext);
+    const hasValue = selectedValue !== undefined && selectedValue !== null && selectedValue !== '';
+    const resolvedLabel = hasValue ? labelsMap?.get(String(selectedValue)) : null;
+
+    if (!hasValue) {
+        return <span className="block truncate text-muted-foreground">{placeholder || ''}</span>;
+    }
+
+    return (
+        <span className="block truncate">
+            {resolvedLabel !== undefined && resolvedLabel !== null ? resolvedLabel : selectedValue}
+        </span>
+    );
 };
+SelectValue.displayName = 'SelectValue';
 
 // --- Tabs ---
 export const TabsContext = createContext<any>(null);
@@ -459,7 +801,7 @@ export const AccordionTrigger = ({ children, className, value, isOpen }: any) =>
 export const AccordionContent = ({ children, className, isOpen }: any) => {
     if (!isOpen) return null;
     return (
-        <div className={`overflow-hidden text-sm transition-all animate-in slide-in-from-top-1 ${className}`}>
+        <div className={`text-sm transition-all animate-in slide-in-from-top-1 ${className}`}>
             <div className="pb-4 pt-0">{children}</div>
         </div>
     );
@@ -493,7 +835,7 @@ export const FormControl = forwardRef<HTMLDivElement, HTMLAttributes<HTMLDivElem
 FormControl.displayName = "FormControl";
 
 export const FormMessage = forwardRef<HTMLParagraphElement, HTMLAttributes<HTMLParagraphElement>>(({ className, children, ...props }, ref) => {
-    const { formState } = useFormContext();
+    useFormContext();
     if (!children) return null;
     return (
         <p ref={ref} className={`text-[0.8rem] font-medium text-destructive ${className}`} {...props}>
@@ -503,7 +845,15 @@ export const FormMessage = forwardRef<HTMLParagraphElement, HTMLAttributes<HTMLP
 });
 FormMessage.displayName = "FormMessage";
 
-export const FormField = (props: any) => {
+interface FormFieldProps {
+    control: any;
+    name: string;
+    rules?: any;
+    defaultValue?: any;
+    render: (props: { field: any; fieldState: any }) => ReactElement;
+}
+
+export const FormField = (props: FormFieldProps) => {
     return (
         <Controller
             {...props}
@@ -523,7 +873,12 @@ export const FormField = (props: any) => {
 };
 
 // --- Checkbox ---
-export const Checkbox = forwardRef<HTMLButtonElement, any>(({ className, checked, onCheckedChange, ...props }, ref) => (
+interface CheckboxProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'onChange'> {
+    checked?: boolean;
+    onCheckedChange?: (checked: boolean) => void;
+}
+
+export const Checkbox = forwardRef<HTMLButtonElement, CheckboxProps>(({ className = '', checked = false, onCheckedChange, ...props }, ref) => (
   <button
     type="button"
     role="checkbox"
@@ -539,7 +894,12 @@ export const Checkbox = forwardRef<HTMLButtonElement, any>(({ className, checked
 Checkbox.displayName = "Checkbox"
 
 // --- Switch ---
-export const Switch = forwardRef<HTMLButtonElement, any>(({ className, checked, onCheckedChange, ...props }, ref) => (
+interface SwitchProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'onChange'> {
+    checked?: boolean;
+    onCheckedChange?: (checked: boolean) => void;
+}
+
+export const Switch = forwardRef<HTMLButtonElement, SwitchProps>(({ className = '', checked = false, onCheckedChange, ...props }, ref) => (
   <button
     type="button"
     role="switch"
@@ -556,21 +916,158 @@ export const Switch = forwardRef<HTMLButtonElement, any>(({ className, checked, 
 ))
 Switch.displayName = "Switch"
 
-// --- Dropdown Menu (Placeholder / Simplified) ---
-export const DropdownMenu = ({ children }: any) => <div className="relative inline-block text-left">{children}</div>;
-export const DropdownMenuTrigger = ({ children, asChild, ...props }: any) => {
-    return <div {...props} onClick={(e) => {
-        const menu = e.currentTarget.nextElementSibling;
-        if(menu) menu.classList.toggle('hidden');
-    }}>{children}</div>
+// --- Dropdown Menu (Portal-based with Viewport Clamping) ---
+const DropdownMenuContext = createContext<any>(null);
+
+export const DropdownMenu = ({ children }: any) => {
+    const [open, setOpen] = useState(false);
+    const triggerRef = useRef<HTMLDivElement | null>(null);
+
+    return (
+        <DropdownMenuContext.Provider value={{ open, setOpen, triggerRef }}>
+            <div className="relative inline-block text-left">{children}</div>
+        </DropdownMenuContext.Provider>
+    );
 };
-export const DropdownMenuContent = ({ children, className }: any) => (
-    <div className={`hidden absolute right-0 z-50 mt-2 w-56 origin-top-right rounded-md border bg-popover p-1 text-popover-foreground shadow-md outline-none animate-in data-[side=bottom]:slide-in-from-top-2 ${className}`}>
-        {children}
-    </div>
-);
-export const DropdownMenuItem = ({ children, className, onClick }: any) => (
-    <div onClick={onClick} className={`relative flex cursor-default select-none items-center rounded-sm px-2 py-1.5 text-sm outline-none transition-colors focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 hover:bg-accent hover:text-accent-foreground ${className}`}>
-        {children}
-    </div>
-);
+
+export const DropdownMenuTrigger = ({ children, asChild: _asChild, ...props }: any) => {
+    const { open, setOpen, triggerRef } = useContext(DropdownMenuContext);
+    return (
+        <div
+            ref={triggerRef}
+            {...props}
+            onClick={(e) => {
+                e.stopPropagation();
+                setOpen(!open);
+                props.onClick?.(e);
+            }}
+            className={`inline-flex ${props.className || ''}`}
+        >
+            {children}
+        </div>
+    );
+};
+
+export const DropdownMenuContent = ({ children, className = '', align = 'end' }: any) => {
+    const { open, setOpen, triggerRef } = useContext(DropdownMenuContext);
+    const contentRef = useRef<HTMLDivElement | null>(null);
+    const [positionStyle, setPositionStyle] = useState<CSSProperties>({ visibility: 'hidden' });
+
+    const updatePosition = useCallback(() => {
+        const triggerEl = triggerRef.current;
+        if (!triggerEl) return;
+
+        const rect = triggerEl.getBoundingClientRect();
+        const viewportW = window.innerWidth;
+        const viewportH = window.innerHeight;
+        const margin = 10;
+        const gap = 6;
+        const estimatedW = contentRef.current?.offsetWidth || 224;
+        const estimatedH = contentRef.current?.offsetHeight || 200;
+
+        const spaceBelow = viewportH - rect.bottom - margin - gap;
+        const spaceAbove = rect.top - margin - gap;
+        const openUpward = spaceBelow < Math.min(estimatedH, 200) && spaceAbove > spaceBelow;
+
+        let left = align === 'start' ? rect.left : rect.right - estimatedW;
+        if (left + estimatedW > viewportW - margin) {
+            left = viewportW - estimatedW - margin;
+        }
+        left = Math.max(margin, left);
+
+        const style: CSSProperties = {
+            position: 'fixed',
+            left: `${left}px`,
+            zIndex: 9999,
+            visibility: 'visible',
+            maxHeight: `${Math.max(140, Math.min(340, openUpward ? spaceAbove : spaceBelow))}px`,
+        };
+
+        if (openUpward) {
+            style.bottom = `${viewportH - rect.top + gap}px`;
+        } else {
+            style.top = `${rect.bottom + gap}px`;
+        }
+
+        setPositionStyle(style);
+    }, [triggerRef, align]);
+
+    useLayoutEffect(() => {
+        if (!open) return;
+        updatePosition();
+    }, [open, updatePosition]);
+
+    useEffect(() => {
+        if (!open) return;
+
+        const handleOutsidePointer = (event: MouseEvent | TouchEvent) => {
+            const target = event.target as Node | null;
+            if (!target) return;
+            if (triggerRef.current?.contains(target) || contentRef.current?.contains(target)) {
+                return;
+            }
+            setOpen(false);
+        };
+
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                setOpen(false);
+            }
+        };
+
+        const handleReposition = (event: Event) => {
+            if (contentRef.current && event.target instanceof Node && contentRef.current.contains(event.target)) {
+                return;
+            }
+            updatePosition();
+        };
+
+        document.addEventListener('mousedown', handleOutsidePointer, true);
+        document.addEventListener('touchstart', handleOutsidePointer, true);
+        document.addEventListener('keydown', handleKeyDown, true);
+        window.addEventListener('resize', handleReposition);
+        window.addEventListener('scroll', handleReposition, true);
+
+        return () => {
+            document.removeEventListener('mousedown', handleOutsidePointer, true);
+            document.removeEventListener('touchstart', handleOutsidePointer, true);
+            document.removeEventListener('keydown', handleKeyDown, true);
+            window.removeEventListener('resize', handleReposition);
+            window.removeEventListener('scroll', handleReposition, true);
+        };
+    }, [open, setOpen, triggerRef, updatePosition]);
+
+    if (!open || typeof document === 'undefined') return null;
+
+    return createPortal(
+        <div
+            ref={contentRef}
+            role="menu"
+            style={positionStyle}
+            onClick={(e) => e.stopPropagation()}
+            className={`min-w-[13rem] overflow-y-auto rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-2xl ring-1 ring-black/5 dark:ring-white/10 outline-none animate-in fade-in-0 zoom-in-95 duration-150 scrollbar-thin ${className}`}
+        >
+            {children}
+        </div>,
+        document.body
+    );
+};
+
+export const DropdownMenuItem = ({ children, className = '', onClick, disabled }: any) => {
+    const { setOpen } = useContext(DropdownMenuContext);
+    return (
+        <button
+            type="button"
+            role="menuitem"
+            disabled={disabled}
+            onClick={(e) => {
+                if (disabled) return;
+                onClick?.(e);
+                setOpen(false);
+            }}
+            className={`relative flex w-full cursor-pointer select-none items-center rounded-lg px-3 py-2 text-left text-sm outline-none transition-colors duration-100 hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground disabled:pointer-events-none disabled:opacity-50 ${className}`}
+        >
+            {children}
+        </button>
+    );
+};
