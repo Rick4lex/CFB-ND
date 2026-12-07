@@ -3,10 +3,33 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import { defaultGlobalConfig } from './constants';
 import { DEFAULT_CATALOG } from './defaultCatalog';
 import type { Client, Advisor, Entity, CatalogService, Transaction, Account, Category, InvoiceRecord } from './types';
-import type { BrandingElement } from './db';
+import {
+  clearApiCache,
+  loadClientsLiteCache,
+  loadMastersCache,
+  saveClientsLiteCache,
+  saveMastersCache,
+  type BrandingElement,
+} from './db';
+import {
+  clearSessionToken,
+  gasClient,
+  registerUnauthorizedHandler,
+  setSessionToken,
+} from './api/gasClient';
+import type {
+  AuthSession,
+  ClientLite,
+  GlobalConfigPayload,
+  MasterCollectionName,
+  MastersBundleResponse,
+  ShardRecord,
+} from './api/types';
+
+export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error';
 
 interface AppState {
-  // --- Estado ---
+  // --- Estado de dominio ---
   clients: Client[];
   advisors: Advisor[];
   entities: Entity[];
@@ -19,24 +42,48 @@ interface AppState {
   categories: Category[];
   invoices: InvoiceRecord[];
   isInitialized: boolean;
-  
+
+  // --- Estado de sesión y sincronización GAS (NO persistido en localStorage) ---
+  authSession: AuthSession | null;
+  isAuthenticated: boolean;
+  clientsLite: ClientLite[];
+  isLoadingClientsLite: boolean;
+  shards: ShardRecord[];
+  autoCreateConfigured: boolean;
+  autoCreateYearShard: boolean;
+  availableFinanceYears: number[];
+  selectedFinanceYear: number;
+  syncStatus: SyncStatus;
+  lastSyncedAt: string | null;
+  syncError: string | null;
+
+  // --- Acciones de Autenticación y Sincronización GAS ---
+  loginWithToken: (rawToken: string) => Promise<AuthSession>;
+  logout: () => void;
+  syncMastersFromGas: (forceRefresh?: boolean) => Promise<MastersBundleResponse | null>;
+  loadClientsLite: (forceRefresh?: boolean) => Promise<ClientLite[]>;
+  refreshShards: () => Promise<ShardRecord[]>;
+  saveMasterCollectionToGas: <T extends object>(collection: MasterCollectionName, items: T[]) => Promise<void>;
+  updateGlobalConfigInGas: (entries: Partial<GlobalConfigPayload>) => Promise<void>;
+  setSelectedFinanceYear: (year: number) => void;
+
   // --- Acciones de Clientes ---
   addClient: (client: Client) => void;
   updateClient: (client: Client) => void;
   removeClient: (id: string) => void;
-  setClients: (clients: Client[]) => void; // Para importación masiva
+  setClients: (clients: Client[]) => void;
 
   // --- Acciones de Asesores ---
   addAdvisor: (advisor: Advisor) => void;
   updateAdvisor: (advisor: Advisor) => void;
   removeAdvisor: (id: string) => void;
-  setAdvisors: (advisors: Advisor[]) => void; // Para edición en lote
+  setAdvisors: (advisors: Advisor[]) => void;
 
   // --- Acciones de Entidades ---
   addEntity: (entity: Entity) => void;
   updateEntity: (entity: Entity) => void;
   removeEntity: (id: string) => void;
-  setEntities: (entities: Entity[]) => void; // Para edición en lote
+  setEntities: (entities: Entity[]) => void;
 
   // --- Acciones de Catálogo ---
   setCatalogServices: (services: CatalogService[]) => void;
@@ -66,18 +113,66 @@ interface AppState {
   setConfig: (value: typeof defaultGlobalConfig | ((prev: typeof defaultGlobalConfig) => typeof defaultGlobalConfig)) => void;
   setCotizadorProfiles: (value: any[] | ((prev: any[]) => any[])) => void;
   initStore: () => Promise<void>;
-  
+
   // --- Acciones de Branding ---
   setBrandingElements: (elements: BrandingElement[]) => void;
   updateBrandingElement: (id: string, data: any) => void;
 }
 
+const currentYearDefault = new Date().getFullYear();
+
+const applyMastersBundleToState = (
+  state: AppState,
+  bundle: MastersBundleResponse
+): Partial<AppState> => {
+  const years =
+    Array.isArray(bundle.availableFinanceYears) && bundle.availableFinanceYears.length > 0
+      ? bundle.availableFinanceYears
+      : [currentYearDefault];
+
+  const mergedConfig = {
+    ...state.config,
+    financials: {
+      ...state.config.financials,
+      ...(bundle.globalConfig?.financials || {}),
+    },
+  };
+
+  const nextSelectedYear = years.includes(state.selectedFinanceYear)
+    ? state.selectedFinanceYear
+    : years[0];
+
+  return {
+    advisors: bundle.advisors.length > 0 ? bundle.advisors : state.advisors,
+    entities: bundle.entities.length > 0 ? bundle.entities : state.entities,
+    catalogServices: bundle.catalogServices.length > 0 ? bundle.catalogServices : state.catalogServices,
+    accounts: bundle.accounts.length > 0 ? bundle.accounts : state.accounts,
+    categories: bundle.categories.length > 0 ? bundle.categories : state.categories,
+    cotizadorProfiles: bundle.cotizadorProfiles.length > 0 ? bundle.cotizadorProfiles : state.cotizadorProfiles,
+    brandingElements: bundle.brandingElements.length > 0 ? bundle.brandingElements : state.brandingElements,
+    config: mergedConfig,
+    autoCreateYearShard: bundle.globalConfig?.autoCreateYearShard !== false,
+    shards: bundle.shards || [],
+    availableFinanceYears: years,
+    selectedFinanceYear: nextSelectedYear,
+    lastSyncedAt: bundle.fetchedAt || new Date().toISOString(),
+  };
+};
+
 export const useAppStore = create<AppState>()(
   persist(
     (set, get) => ({
-      // Estado Inicial
+      // Estado Inicial de Dominio
       clients: [],
-      advisors: [{ id: '1', name: "Asesor Principal", defaultCommissionBase: { commissionType: 'percentage', commissionValue: 10 }, commissionType: 'percentage', commissionValue: 10 }],
+      advisors: [
+        {
+          id: '1',
+          name: 'Asesor Principal',
+          defaultCommissionBase: { commissionType: 'percentage', commissionValue: 10 },
+          commissionType: 'percentage',
+          commissionValue: 10,
+        },
+      ],
       entities: [],
       brandingElements: [],
       config: defaultGlobalConfig,
@@ -89,127 +184,317 @@ export const useAppStore = create<AppState>()(
       invoices: [],
       isInitialized: false,
 
-      // ------------------------------------------------------------------
-      // MÉTODOS CRUD (Manipulación de Datos)
-      // Nota: Zustand + persist maneja automáticamente la serialización 
-      // JSON al guardar en localStorage.
-      // ------------------------------------------------------------------
+      // Estado Inicial de Sesión y GAS (en memoria)
+      authSession: null,
+      isAuthenticated: false,
+      clientsLite: [],
+      isLoadingClientsLite: false,
+      shards: [],
+      autoCreateConfigured: false,
+      autoCreateYearShard: true,
+      availableFinanceYears: [currentYearDefault],
+      selectedFinanceYear: currentYearDefault,
+      syncStatus: 'idle',
+      lastSyncedAt: null,
+      syncError: null,
 
-      // --- CLIENTES ---
-      addClient: (client) => set((state) => ({ 
-        clients: [client, ...state.clients] 
-      })),
-      
-      updateClient: (updatedClient) => set((state) => ({ 
-        clients: state.clients.map((c) => c.id === updatedClient.id ? updatedClient : c) 
-      })),
-      
-      removeClient: (id) => set((state) => ({ 
-        clients: state.clients.filter((c) => c.id !== id) 
-      })),
+      // ------------------------------------------------------------------
+      // AUTENTICACIÓN Y SINCRONIZACIÓN CON GOOGLE APPS SCRIPT
+      // ------------------------------------------------------------------
+      loginWithToken: async (rawToken: string) => {
+        const cleaned = rawToken.trim();
+        if (!cleaned) {
+          throw new Error('Ingresa un token de acceso válido.');
+        }
 
+        // Verificar credencial contra Google Apps Script (AUTH_VERIFY)
+        const verification = await gasClient.verifyToken(cleaned);
+
+        // Guardar token únicamente en memoria JS (nunca en localStorage)
+        setSessionToken(cleaned);
+        try {
+          localStorage.removeItem('cfbnd_token');
+        } catch {
+          // Ignorar
+        }
+
+        set({
+          authSession: verification.session,
+          isAuthenticated: true,
+          syncError: null,
+        });
+
+        // Hidratar primero desde caché IndexedDB si existe para percepción instantánea
+        const cachedMasters = await loadMastersCache();
+        if (cachedMasters) {
+          set((state) => applyMastersBundleToState(state, cachedMasters));
+        }
+
+        // Sincronizar en segundo plano con Google Sheets
+        get().syncMastersFromGas(false).catch(() => {
+          // El error ya queda registrado en syncError
+        });
+
+        return verification.session;
+      },
+
+      logout: () => {
+        clearSessionToken();
+        clearApiCache();
+        try {
+          localStorage.removeItem('cfbnd_token');
+        } catch {
+          // Ignorar
+        }
+        set({
+          authSession: null,
+          isAuthenticated: false,
+          clientsLite: [],
+          syncStatus: 'idle',
+          syncError: null,
+        });
+      },
+
+      loadClientsLite: async (forceRefresh = false) => {
+        if (!get().isAuthenticated) return get().clientsLite;
+        if (!forceRefresh && get().clientsLite.length > 0) {
+          return get().clientsLite;
+        }
+        set({ isLoadingClientsLite: true });
+        try {
+          if (!forceRefresh) {
+            const cached = await loadClientsLiteCache();
+            if (cached && cached.length > 0) {
+              set({ clientsLite: cached });
+            }
+          }
+          const fresh = await gasClient.clientsLite(forceRefresh);
+          await saveClientsLiteCache(fresh);
+          set({ clientsLite: fresh, isLoadingClientsLite: false });
+          return fresh;
+        } catch (err) {
+          set({ isLoadingClientsLite: false });
+          throw err;
+        }
+      },
+
+      syncMastersFromGas: async (forceRefresh = false) => {
+        if (!get().isAuthenticated) return null;
+        set({ syncStatus: 'syncing', syncError: null });
+        try {
+          const [bundle, shardsRes] = await Promise.all([
+            gasClient.mastersGet(forceRefresh),
+            gasClient.shardsList().catch(() => null),
+          ]);
+
+          await saveMastersCache(bundle);
+
+          set((state) => ({
+            ...applyMastersBundleToState(state, bundle),
+            autoCreateConfigured: shardsRes ? shardsRes.autoCreateConfigured : state.autoCreateConfigured,
+            syncStatus: 'synced',
+            syncError: null,
+          }));
+          return bundle;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Error sincronizando maestros con Google Sheets.';
+          set({ syncStatus: 'error', syncError: message });
+          throw err;
+        }
+      },
+
+      refreshShards: async () => {
+        const res = await gasClient.shardsList();
+        const years = res.shards
+          .filter((s) => s.domain === 'FINANCE' && s.year)
+          .map((s) => s.year as number)
+          .sort((a, b) => b - a);
+
+        set((state) => ({
+          shards: res.shards,
+          autoCreateConfigured: res.autoCreateConfigured,
+          availableFinanceYears: years.length > 0 ? years : state.availableFinanceYears,
+        }));
+        return res.shards;
+      },
+
+      saveMasterCollectionToGas: async (collection, items) => {
+        if (!get().isAuthenticated) return;
+        set({ syncStatus: 'syncing', syncError: null });
+        try {
+          const res = await gasClient.masterBulkUpsert(collection, items);
+          set((state) => {
+            const patch: Partial<AppState> = {
+              syncStatus: 'synced',
+              lastSyncedAt: new Date().toISOString(),
+            };
+            if (collection === 'catalogServices') patch.catalogServices = res.items as unknown as CatalogService[];
+            if (collection === 'advisors') patch.advisors = res.items as unknown as Advisor[];
+            if (collection === 'entities') patch.entities = res.items as unknown as Entity[];
+            if (collection === 'accounts') patch.accounts = res.items as unknown as Account[];
+            if (collection === 'categories') patch.categories = res.items as unknown as Category[];
+            if (collection === 'cotizadorProfiles') patch.cotizadorProfiles = res.items as unknown as any[];
+            if (collection === 'brandingElements') patch.brandingElements = res.items as unknown as BrandingElement[];
+            return { ...state, ...patch };
+          });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'No se pudo guardar en Google Sheets.';
+          set({ syncStatus: 'error', syncError: message });
+          throw err;
+        }
+      },
+
+      updateGlobalConfigInGas: async (entries) => {
+        if (!get().isAuthenticated) return;
+        const updated = await gasClient.globalConfigUpdate(entries);
+        set((state) => ({
+          config: {
+            ...state.config,
+            financials: {
+              ...state.config.financials,
+              ...(updated.financials || {}),
+            },
+          },
+          autoCreateYearShard: updated.autoCreateYearShard !== false,
+          lastSyncedAt: new Date().toISOString(),
+        }));
+      },
+
+      setSelectedFinanceYear: (year) => set({ selectedFinanceYear: year }),
+
+      // ------------------------------------------------------------------
+      // MÉTODOS CRUD LOCALES (compatibles con todas las vistas)
+      // ------------------------------------------------------------------
+      addClient: (client) => set((state) => ({ clients: [client, ...state.clients] })),
+      updateClient: (updatedClient) =>
+        set((state) => ({
+          clients: state.clients.map((c) => (c.id === updatedClient.id ? updatedClient : c)),
+        })),
+      removeClient: (id) =>
+        set((state) => ({
+          clients: state.clients.filter((c) => c.id !== id),
+        })),
       setClients: (clients) => set({ clients }),
 
-      // --- ASESORES ---
-      addAdvisor: (advisor) => set((state) => ({
-        advisors: [...state.advisors, advisor]
-      })),
-
-      updateAdvisor: (updatedAdvisor) => set((state) => ({
-        advisors: state.advisors.map((a) => a.id === updatedAdvisor.id ? updatedAdvisor : a)
-      })),
-
-      removeAdvisor: (id) => set((state) => ({
-        advisors: state.advisors.filter((a) => a.id !== id)
-      })),
-
+      addAdvisor: (advisor) => set((state) => ({ advisors: [...state.advisors, advisor] })),
+      updateAdvisor: (updatedAdvisor) =>
+        set((state) => ({
+          advisors: state.advisors.map((a) => (a.id === updatedAdvisor.id ? updatedAdvisor : a)),
+        })),
+      removeAdvisor: (id) =>
+        set((state) => ({
+          advisors: state.advisors.filter((a) => a.id !== id),
+        })),
       setAdvisors: (advisors) => set({ advisors }),
 
-      // --- ENTIDADES ---
-      addEntity: (entity) => set((state) => ({
-        entities: [...state.entities, entity]
-      })),
-
-      updateEntity: (updatedEntity) => set((state) => ({
-        entities: state.entities.map((e) => e.id === updatedEntity.id ? updatedEntity : e)
-      })),
-
-      removeEntity: (id) => set((state) => ({
-        entities: state.entities.filter((e) => e.id !== id)
-      })),
-
+      addEntity: (entity) => set((state) => ({ entities: [...state.entities, entity] })),
+      updateEntity: (updatedEntity) =>
+        set((state) => ({
+          entities: state.entities.map((e) => (e.id === updatedEntity.id ? updatedEntity : e)),
+        })),
+      removeEntity: (id) =>
+        set((state) => ({
+          entities: state.entities.filter((e) => e.id !== id),
+        })),
       setEntities: (entities) => set({ entities }),
 
-      // --- CATALOGO ---
       setCatalogServices: (services) => set({ catalogServices: services }),
 
-      // --- FINANZAS ---
       addTransaction: (transaction) => set((state) => ({ transactions: [...state.transactions, transaction] })),
-      updateTransaction: (updatedTransaction) => set((state) => ({ transactions: state.transactions.map((t) => t.id === updatedTransaction.id ? updatedTransaction : t) })),
-      removeTransaction: (id) => set((state) => ({ transactions: state.transactions.filter((t) => t.id !== id) })),
+      updateTransaction: (updatedTransaction) =>
+        set((state) => ({
+          transactions: state.transactions.map((t) => (t.id === updatedTransaction.id ? updatedTransaction : t)),
+        })),
+      removeTransaction: (id) =>
+        set((state) => ({
+          transactions: state.transactions.filter((t) => t.id !== id),
+        })),
       setTransactions: (transactions) => set({ transactions }),
 
       addAccount: (account) => set((state) => ({ accounts: [...state.accounts, account] })),
-      updateAccount: (updatedAccount) => set((state) => ({ accounts: state.accounts.map((a) => a.id === updatedAccount.id ? updatedAccount : a) })),
-      removeAccount: (id) => set((state) => ({ accounts: state.accounts.filter((a) => a.id !== id) })),
+      updateAccount: (updatedAccount) =>
+        set((state) => ({
+          accounts: state.accounts.map((a) => (a.id === updatedAccount.id ? updatedAccount : a)),
+        })),
+      removeAccount: (id) =>
+        set((state) => ({
+          accounts: state.accounts.filter((a) => a.id !== id),
+        })),
       setAccounts: (accounts) => set({ accounts }),
 
       addCategory: (category) => set((state) => ({ categories: [...state.categories, category] })),
-      updateCategory: (updatedCategory) => set((state) => ({ categories: state.categories.map((c) => c.id === updatedCategory.id ? updatedCategory : c) })),
-      removeCategory: (id) => set((state) => ({ categories: state.categories.filter((c) => c.id !== id) })),
+      updateCategory: (updatedCategory) =>
+        set((state) => ({
+          categories: state.categories.map((c) => (c.id === updatedCategory.id ? updatedCategory : c)),
+        })),
+      removeCategory: (id) =>
+        set((state) => ({
+          categories: state.categories.filter((c) => c.id !== id),
+        })),
       setCategories: (categories) => set({ categories }),
 
       addInvoice: (invoice) => set((state) => ({ invoices: [...state.invoices, invoice] })),
-      updateInvoice: (updatedInvoice) => set((state) => ({ invoices: state.invoices.map((i) => i.id === updatedInvoice.id ? updatedInvoice : i) })),
-      removeInvoice: (id) => set((state) => ({ invoices: state.invoices.filter((i) => i.id !== id) })),
+      updateInvoice: (updatedInvoice) =>
+        set((state) => ({
+          invoices: state.invoices.map((i) => (i.id === updatedInvoice.id ? updatedInvoice : i)),
+        })),
+      removeInvoice: (id) =>
+        set((state) => ({
+          invoices: state.invoices.filter((i) => i.id !== id),
+        })),
       setInvoices: (invoices) => set({ invoices }),
 
-      // --- BRANDING ---
       setBrandingElements: (elements) => set({ brandingElements: elements }),
-      
-      updateBrandingElement: (id, data) => set((state) => ({
-        brandingElements: state.brandingElements.map((el) => 
-          el.id === id ? { ...el, data } : el
-        )
-      })),
+      updateBrandingElement: (id, data) =>
+        set((state) => ({
+          brandingElements: state.brandingElements.map((el) => (el.id === id ? { ...el, data } : el)),
+        })),
 
-      // --- SISTEMA ---
-      setConfig: (value) => set((state) => ({ 
-        config: typeof value === 'function' ? value(state.config) : value 
-      })),
-      
-      setCotizadorProfiles: (value) => set((state) => ({ 
-        cotizadorProfiles: typeof value === 'function' ? value(state.cotizadorProfiles) : value 
-      })),
+      setConfig: (value) =>
+        set((state) => ({
+          config: typeof value === 'function' ? value(state.config) : value,
+        })),
+
+      setCotizadorProfiles: (value) =>
+        set((state) => ({
+          cotizadorProfiles: typeof value === 'function' ? value(state.cotizadorProfiles) : value,
+        })),
 
       initStore: async () => {
         const state = get();
         let needsUpdate = false;
-        
-        // FASE 2: Sanar clientes sin ID (o con ID 'undefined')
-        const healedClients = state.clients.map(client => {
-            if (!client.id || String(client.id) === 'undefined') {
-                needsUpdate = true;
-                return { ...client, id: crypto.randomUUID() };
-            }
-            return client;
+
+        // Limpiar cualquier token legado que hubiera quedado en localStorage
+        try {
+          localStorage.removeItem('cfbnd_token');
+        } catch {
+          // Ignorar
+        }
+
+        const healedClients = state.clients.map((client) => {
+          if (!client.id || String(client.id) === 'undefined') {
+            needsUpdate = true;
+            return { ...client, id: crypto.randomUUID() };
+          }
+          return client;
         });
 
         if (needsUpdate) {
-            set({ clients: healedClients });
-            console.log('Fase 2: Clientes sanados (IDs asignados)');
+          set({ clients: healedClients });
         }
 
-        // La inicialización es automática con persist, pero mantenemos el flag
-        // para controlar la UI de carga si fuera necesario.
+        registerUnauthorizedHandler(() => {
+          useAppStore.getState().logout();
+        });
+
         set({ isInitialized: true });
-      }
+      },
     }),
     {
-      name: 'cfbnd-storage-v2', // Clave única en LocalStorage
-      storage: createJSONStorage(() => localStorage), // Adaptador explícito a LocalStorage
-      version: 1,
-      // Definimos qué partes del estado se persisten
+      name: 'cfbnd-storage-v2',
+      storage: createJSONStorage(() => localStorage),
+      version: 2,
+      // Nunca persistir tokens ni sesión autenticada en localStorage
       partialize: (state) => ({
         clients: state.clients,
         advisors: state.advisors,
@@ -225,12 +510,9 @@ export const useAppStore = create<AppState>()(
       }),
       onRehydrateStorage: () => (state) => {
         if (state) {
-            state.isInitialized = true;
-            console.log('App state rehydrated from localStorage');
-        } else {
-            console.warn('Failed to rehydrate app state');
+          state.isInitialized = true;
         }
-      }
+      },
     }
   )
 );

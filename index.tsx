@@ -27,7 +27,7 @@ const LoadingScreen = () => (
 );
 
 const ProtectedLayout = ({ children }: { children?: ReactNode }) => {
-  const isAuthenticated = !!localStorage.getItem('cfbnd_token');
+  const isAuthenticated = useAppStore((state) => state.isAuthenticated);
 
   if (!isAuthenticated) {
     return <Navigate to="/login" replace />;

@@ -1,23 +1,25 @@
 
-import { useState, useRef, type ChangeEvent } from 'react';
+import { useState, useEffect, useRef, type ChangeEvent } from 'react';
 import { useAppStore } from '../lib/store';
 import { PageLayout } from '../components/layout/Layout';
-import { CatalogService, Account, Category } from '../lib/types';
+import { CatalogService } from '../lib/types';
 import { 
     Tabs, TabsList, TabsTrigger, Button, Input, Switch, ScrollArea, 
     Card, CardContent, CardHeader, CardTitle, CardDescription, Separator,
     Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
     Textarea, Label
 } from '../components/ui/Shared';
-import { Save, Download, Upload, PlusCircle, Trash2, Database, LifeBuoy, ShieldAlert, Code, Wallet, Activity, ClipboardCheck, Copy } from 'lucide-react';
+import { Save, Download, Upload, PlusCircle, Trash2, Database, LifeBuoy, ShieldAlert, Code, Wallet, Activity, ClipboardCheck, Copy, Table2, Loader2 } from 'lucide-react';
 import { useToast } from '../hooks/use-toast';
+import { SheetsDatabaseTab } from '../components/features/SheetsDatabaseTab';
 
 export const ConfigView = () => {
     const { 
-        config, setConfig, 
         catalogServices, setCatalogServices,
         accounts, setAccounts,
-        categories, setCategories
+        categories, setCategories,
+        isAuthenticated,
+        saveMasterCollectionToGas,
     } = useAppStore();
     const { toast } = useToast();
     const fileInputRef = useRef<HTMLInputElement>(null);
@@ -28,13 +30,39 @@ export const ConfigView = () => {
     const [isQuickDataModalOpen, setIsQuickDataModalOpen] = useState(false);
     const [quickDataType, setQuickDataType] = useState<'categories' | 'accounts' | null>(null);
     const [quickDataJson, setQuickDataJson] = useState('');
+    const [isSavingServices, setIsSavingServices] = useState(false);
+    const [isSavingQuickData, setIsSavingQuickData] = useState(false);
+    const [pendingRestoreData, setPendingRestoreData] = useState<any | null>(null);
 
     // Local state for edits
     const [tempServices, setTempServices] = useState<CatalogService[]>(catalogServices || []);
 
-    const handleSaveServices = () => {
-        setCatalogServices(tempServices);
-        toast({ title: "Catálogo Actualizado", description: "Los cambios se han guardado exitosamente." });
+    useEffect(() => {
+        setTempServices(catalogServices || []);
+    }, [catalogServices]);
+
+    const handleSaveServices = async () => {
+        setIsSavingServices(true);
+        try {
+            setCatalogServices(tempServices);
+            if (isAuthenticated) {
+                await saveMasterCollectionToGas('catalogServices', tempServices);
+            }
+            toast({
+                title: "Catálogo Actualizado",
+                description: isAuthenticated
+                    ? "Los cambios se guardaron y sincronizaron con Google Sheets."
+                    : "Los cambios se han guardado localmente."
+            });
+        } catch (err) {
+            toast({
+                variant: "destructive",
+                title: "Guardado local, error al sincronizar",
+                description: err instanceof Error ? err.message : "No se pudo subir a Google Sheets."
+            });
+        } finally {
+            setIsSavingServices(false);
+        }
     };
 
     const handleServiceChange = (index: number, field: string, value: any) => {
@@ -119,29 +147,34 @@ export const ConfigView = () => {
                     throw new Error("Archivo inválido.");
                 }
 
-                if (window.confirm("¿Restaurar todos los datos? Se borrará la información actual y se reiniciará la plataforma.")) {
-                    const store = useAppStore.getState();
-                    
-                    if (incomingData.clients) store.setClients(incomingData.clients);
-                    if (incomingData.advisors) store.setAdvisors(incomingData.advisors);
-                    if (incomingData.entities) store.setEntities(incomingData.entities);
-                    if (incomingData.config) store.setConfig(incomingData.config);
-                    if (incomingData.cotizadorProfiles) store.setCotizadorProfiles(incomingData.cotizadorProfiles);
-                    if (incomingData.brandingElements) store.setBrandingElements(incomingData.brandingElements);
-                    if (incomingData.catalogServices) store.setCatalogServices(incomingData.catalogServices);
-                    if (incomingData.accounts) store.setAccounts(incomingData.accounts);
-                    if (incomingData.categories) store.setCategories(incomingData.categories);
-                    if (incomingData.transactions) store.setTransactions(incomingData.transactions);
-                    if (incomingData.invoices) store.setInvoices(incomingData.invoices);
-                    
-                    toast({ title: "Datos Restaurados", description: "Reiniciando plataforma..." });
-                    setTimeout(() => window.location.reload(), 1000);
-                }
+                setPendingRestoreData(incomingData);
             } catch (error) {
                 toast({ variant: "destructive", title: "Error", description: "El archivo no es compatible o está dañado." });
+            } finally {
+                if (fileInputRef.current) fileInputRef.current.value = '';
             }
         };
         reader.readAsText(file);
+    };
+
+    const handleConfirmRestore = () => {
+        if (!pendingRestoreData) return;
+        const store = useAppStore.getState();
+
+        if (pendingRestoreData.clients) store.setClients(pendingRestoreData.clients);
+        if (pendingRestoreData.advisors) store.setAdvisors(pendingRestoreData.advisors);
+        if (pendingRestoreData.entities) store.setEntities(pendingRestoreData.entities);
+        if (pendingRestoreData.config) store.setConfig(pendingRestoreData.config);
+        if (pendingRestoreData.cotizadorProfiles) store.setCotizadorProfiles(pendingRestoreData.cotizadorProfiles);
+        if (pendingRestoreData.brandingElements) store.setBrandingElements(pendingRestoreData.brandingElements);
+        if (pendingRestoreData.catalogServices) store.setCatalogServices(pendingRestoreData.catalogServices);
+        if (pendingRestoreData.accounts) store.setAccounts(pendingRestoreData.accounts);
+        if (pendingRestoreData.categories) store.setCategories(pendingRestoreData.categories);
+        if (pendingRestoreData.transactions) store.setTransactions(pendingRestoreData.transactions);
+        if (pendingRestoreData.invoices) store.setInvoices(pendingRestoreData.invoices);
+
+        setPendingRestoreData(null);
+        toast({ title: "Datos Restaurados", description: "La copia de seguridad se cargó correctamente en memoria." });
     };
 
     const openQuickDataTransfer = (type: 'categories' | 'accounts') => {
@@ -151,21 +184,26 @@ export const ConfigView = () => {
         setIsQuickDataModalOpen(true);
     };
 
-    const handleQuickDataImport = () => {
+    const handleQuickDataImport = async () => {
         try {
             const parsed = JSON.parse(quickDataJson);
             if (!Array.isArray(parsed)) throw new Error("Debe ser un array.");
-            
+
+            setIsSavingQuickData(true);
             if (quickDataType === 'categories') {
                 setCategories(parsed);
+                if (isAuthenticated) await saveMasterCollectionToGas('categories', parsed);
                 toast({ title: "Maestro de Categorías Sincronizado", description: `${parsed.length} categorías actualizadas.` });
             } else if (quickDataType === 'accounts') {
                 setAccounts(parsed);
+                if (isAuthenticated) await saveMasterCollectionToGas('accounts', parsed);
                 toast({ title: "Cuentas Bancarias Sincronizadas", description: `${parsed.length} cuentas actualizadas.` });
             }
             setIsQuickDataModalOpen(false);
         } catch (e) {
-            toast({ variant: "destructive", title: "JSON Inválido", description: "Verifica el formato del texto pegado." });
+            toast({ variant: "destructive", title: "Error al importar", description: e instanceof Error ? e.message : "Verifica el formato del texto pegado." });
+        } finally {
+            setIsSavingQuickData(false);
         }
     };
 
@@ -175,19 +213,24 @@ export const ConfigView = () => {
             subtitle="Gestiona el catálogo de servicios y la integridad de tus datos."
             onBackRoute="/app/dashboard"
         >
-            <div className="max-w-4xl mx-auto w-full">
+            <div className="max-w-5xl mx-auto w-full">
                 <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-8">
-                    <TabsList className="bg-muted p-1 rounded-2xl h-14 w-full sm:w-auto">
-                        <TabsTrigger value="services" className="rounded-xl px-8 h-12">
+                    <TabsList className="bg-muted p-1 rounded-2xl h-auto flex flex-wrap gap-1 w-full sm:w-fit">
+                        <TabsTrigger value="services" className="rounded-xl px-5 h-11">
                             <LifeBuoy className="w-4 h-4 mr-2" /> Servicios
                         </TabsTrigger>
-                        <TabsTrigger value="maestros" className="rounded-xl px-8 h-12">
+                        <TabsTrigger value="sheets" className="rounded-xl px-5 h-11">
+                            <Table2 className="w-4 h-4 mr-2" /> Base de Datos (Sheets)
+                        </TabsTrigger>
+                        <TabsTrigger value="maestros" className="rounded-xl px-5 h-11">
                             <Database className="w-4 h-4 mr-2" /> Maestros Pro
                         </TabsTrigger>
-                        <TabsTrigger value="backup" className="rounded-xl px-8 h-12">
+                        <TabsTrigger value="backup" className="rounded-xl px-5 h-11">
                             <Activity className="w-4 h-4 mr-2" /> Sistema y Backup
                         </TabsTrigger>
                     </TabsList>
+
+                    {activeTab === 'sheets' && <SheetsDatabaseTab />}
 
                     {activeTab === 'services' && (
                         <div className="space-y-6 animate-in fade-in slide-in-from-top-2 duration-500">
@@ -273,8 +316,9 @@ export const ConfigView = () => {
                                     </ScrollArea>
                                 </CardContent>
                                 <div className="p-6 bg-muted/30 border-t flex justify-end">
-                                    <Button onClick={handleSaveServices} className="px-10 h-12 rounded-2xl shadow-xl shadow-primary/20 text-lg">
-                                        <Save className="mr-2 h-5 w-5"/> Guardar Todo
+                                    <Button onClick={handleSaveServices} disabled={isSavingServices} className="px-10 h-12 rounded-2xl shadow-xl shadow-primary/20 text-lg">
+                                        {isSavingServices ? <Loader2 className="mr-2 h-5 w-5 animate-spin"/> : <Save className="mr-2 h-5 w-5"/>}
+                                        Guardar Todo
                                     </Button>
                                 </div>
                             </Card>
@@ -430,8 +474,29 @@ export const ConfigView = () => {
                             <Button 
                                 className="bg-indigo-600 hover:bg-indigo-700 text-white" 
                                 onClick={handleQuickDataImport}
+                                disabled={isSavingQuickData}
                             >
-                                <Save className="w-4 h-4 mr-2" /> Guardar e Importar
+                                {isSavingQuickData ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Save className="w-4 h-4 mr-2" />}
+                                Guardar e Importar
+                            </Button>
+                        </DialogFooter>
+                    </DialogContent>
+                </Dialog>
+
+                <Dialog open={Boolean(pendingRestoreData)} onOpenChange={(open: boolean) => !open && setPendingRestoreData(null)}>
+                    <DialogContent className="sm:max-w-md">
+                        <DialogHeader>
+                            <DialogTitle>Confirmar restauración de respaldo</DialogTitle>
+                            <DialogDescription>
+                                Esta acción reemplazará los datos locales actuales con el archivo JSON seleccionado.
+                            </DialogDescription>
+                        </DialogHeader>
+                        <DialogFooter className="gap-2 pt-2">
+                            <Button variant="outline" onClick={() => setPendingRestoreData(null)}>
+                                Cancelar
+                            </Button>
+                            <Button variant="destructive" onClick={handleConfirmRestore}>
+                                Restaurar ahora
                             </Button>
                         </DialogFooter>
                     </DialogContent>

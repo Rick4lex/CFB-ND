@@ -16,7 +16,7 @@ import { useToast } from '@/hooks/use-toast';
 import { 
     PlusCircle, Trash2, Edit, Save, X, Phone, Mail, MapPin, 
     MessageSquare, LayoutGrid, List, ExternalLink, Upload, Download, FileText, UserPlus, KeyRound, Link as LinkIcon,
-    Copy, Eye, EyeOff, Shield, Check, FileJson, AlertTriangle, Wrench, Share2, Plus
+    Copy, Eye, EyeOff, Shield, Check, FileJson, AlertTriangle, Wrench, Share2, Plus, Loader2
 } from 'lucide-react';
 import { 
     advisorSchema, managerSchema as entityManagerStateSchema, clientSchema, 
@@ -48,14 +48,25 @@ const TabsContent = ({ value, children, className }: { value: string, children?:
 };
 
 // --- Client Credentials Viewer ---
+const isSafeHttpUrl = (url?: string) => {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+};
+
 interface ClientCredentialsDialogProps {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   client: Client | null;
   entities: Entity[];
+  isLoading?: boolean;
 }
 
-export function ClientCredentialsDialog({ isOpen, onOpenChange, client, entities }: ClientCredentialsDialogProps) {
+export function ClientCredentialsDialog({ isOpen, onOpenChange, client, entities, isLoading = false }: ClientCredentialsDialogProps) {
   const { toast } = useToast();
   const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
 
@@ -109,7 +120,13 @@ export function ClientCredentialsDialog({ isOpen, onOpenChange, client, entities
         </DialogHeader>
         <ScrollArea className="h-[60vh] pr-4">
             <div className="space-y-4">
-                {(!client.credentials || client.credentials.length === 0) && (
+                {isLoading && (
+                    <div className="text-center py-10 text-muted-foreground bg-muted/20 rounded-xl border border-dashed">
+                        <Loader2 className="h-8 w-8 mx-auto mb-2 animate-spin text-primary" />
+                        <p className="text-sm">Descifrando accesos desde Google Sheets...</p>
+                    </div>
+                )}
+                {!isLoading && (!client.credentials || client.credentials.length === 0) && (
                     <div className="text-center py-10 text-muted-foreground bg-muted/20 rounded-xl border border-dashed">
                         <KeyRound className="h-10 w-10 mx-auto mb-2 opacity-20" />
                         <p>Este cliente no tiene credenciales registradas.</p>
@@ -154,10 +171,15 @@ export function ClientCredentialsDialog({ isOpen, onOpenChange, client, entities
                                     >
                                         <Share2 className="h-4 w-4" />
                                     </Button>
-                                    {entityUrl && (
-                                        <Button size="sm" variant="outline" className="gap-1 h-8 shadow-sm" onClick={() => window.open(entityUrl, '_blank')}>
+                                    {isSafeHttpUrl(entityUrl) && (
+                                        <a
+                                            href={entityUrl}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="inline-flex items-center gap-1 h-8 px-3 rounded-md border border-input bg-background hover:bg-accent hover:text-accent-foreground text-xs font-medium shadow-sm transition-colors"
+                                        >
                                             <ExternalLink className="h-3.5 w-3.5" /> Portal
-                                        </Button>
+                                        </a>
                                     )}
                                 </div>
                             </div>
@@ -294,7 +316,7 @@ interface AdvisorManagerDialogProps {
 
 export function AdvisorManagerDialog({ isOpen, onOpenChange, advisors: initialAdvisors, onSave }: AdvisorManagerDialogProps) {
   const { toast } = useToast();
-  const { clients, catalogServices } = useAppStore();
+  const { clients, clientsLite, catalogServices } = useAppStore();
   const [editingId, setEditingId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -471,10 +493,11 @@ export function AdvisorManagerDialog({ isOpen, onOpenChange, advisors: initialAd
               <div className="space-y-4">
                 {fields.map((field, index) => {
                   const isEditing = editingId === field.id;
-                  const currentCommissionValue = form.getValues(`advisors.${index}.commissionValue`);
-                  const advisorId = form.getValues(`advisors.${index}.id`);
+                  const baseCommType = form.getValues(`advisors.${index}.defaultCommissionBase.commissionType`) || form.getValues(`advisors.${index}.commissionType`) || 'percentage';
+                  const currentCommissionValue = form.getValues(`advisors.${index}.defaultCommissionBase.commissionValue`) ?? form.getValues(`advisors.${index}.commissionValue`) ?? 0;
                   const advisorName = form.getValues(`advisors.${index}.name`);
-                  const clientCount = clients.filter(c => c.assignedAdvisor === advisorName).length;
+                  const clientPool = clientsLite.length > 0 ? clientsLite : clients;
+                  const clientCount = clientPool.filter(c => normalizeString(c.assignedAdvisor || '') === normalizeString(advisorName || '')).length;
 
                   return (
                     <div key={field.id} className="p-4 border rounded-lg space-y-4 relative bg-card">
@@ -531,7 +554,7 @@ export function AdvisorManagerDialog({ isOpen, onOpenChange, advisors: initialAd
                                 </div>
                                 <p className="text-sm text-muted-foreground">{form.getValues(`advisors.${index}.email`)}</p>
                                 <p className="text-sm text-muted-foreground">
-                                    Comisión: {form.getValues(`advisors.${index}.commissionType`) === 'percentage' 
+                                    Comisión Base: {baseCommType === 'percentage' 
                                         ? `${currentCommissionValue}%` 
                                         : `${typeof currentCommissionValue === 'number' ? currentCommissionValue.toLocaleString('es-CO', { style: 'currency', currency: 'COP' }) : '$0'} (fijo)`
                                     }
@@ -1332,12 +1355,61 @@ interface ClientFormDialogProps {
         </Dialog>
     );
 }
-export function TransactionFormDialog({ isOpen, onOpenChange, onSave, item, initialType = 'INCOME', categories, accounts, clients }: any) {
+const toDateInputValue = (timestamp: number | string | undefined, fallbackYear?: number): string => {
+    if (typeof timestamp === 'string' && /^\d{4}-\d{2}-\d{2}/.test(timestamp)) {
+        return timestamp.slice(0, 10);
+    }
+    const d = typeof timestamp === 'number' && Number.isFinite(timestamp)
+        ? new Date(timestamp)
+        : (fallbackYear && fallbackYear !== new Date().getFullYear()
+            ? new Date(fallbackYear, 0, 15, 12, 0, 0)
+            : new Date());
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+};
+
+const fromDateInputValue = (dateStr: string): number => {
+    if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return Date.now();
+    const [y, m, d] = dateStr.split('-').map(Number);
+    return new Date(y, m - 1, d, 12, 0, 0).getTime();
+};
+
+export function TransactionFormDialog({
+    isOpen,
+    onOpenChange,
+    onSave,
+    onDelete,
+    item,
+    initialType = 'INCOME',
+    defaultYear,
+    categories,
+    accounts,
+    clients,
+}: any) {
     const isNew = !item;
-    const form = useForm({
-        defaultValues: item || {
+    const [isSaving, setIsSaving] = useState(false);
+
+    const buildDefaults = () => {
+        if (item) {
+            return {
+                id: item.id,
+                date: typeof item.date === 'number' ? item.date : fromDateInputValue(item.isoDate),
+                type: item.type || initialType,
+                amount: Number(item.amount) || 0,
+                description: item.description || '',
+                categoryId: item.categoryId || '',
+                sourceAccountId: item.sourceAccountId || '',
+                destinationAccountId: item.destinationAccountId || '',
+                clientId: item.clientId || '',
+                documentId: item.documentId || '',
+            };
+        }
+        const defaultDateStr = toDateInputValue(undefined, defaultYear);
+        return {
             id: crypto.randomUUID(),
-            date: Date.now(),
+            date: fromDateInputValue(defaultDateStr),
             type: initialType,
             amount: 0,
             description: '',
@@ -1346,23 +1418,45 @@ export function TransactionFormDialog({ isOpen, onOpenChange, onSave, item, init
             destinationAccountId: '',
             clientId: '',
             documentId: '',
-        }
+        };
+    };
+
+    const form = useForm({
+        defaultValues: buildDefaults(),
     });
+
+    useEffect(() => {
+        if (isOpen) {
+            form.reset(buildDefaults());
+            setIsSaving(false);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isOpen, item, initialType, defaultYear]);
 
     const type = form.watch('type');
 
+    const handleFormSubmit = async (data: any) => {
+        try {
+            setIsSaving(true);
+            await onSave(data);
+            onOpenChange(false);
+        } finally {
+            setIsSaving(false);
+        }
+    };
+
     return (
         <Dialog open={isOpen} onOpenChange={onOpenChange}>
-            <DialogContent className="sm:max-w-md">
+            <DialogContent className="sm:max-w-md max-h-[90vh] overflow-y-auto">
                 <DialogHeader>
                     <DialogTitle>{isNew ? 'Nueva Transacción' : 'Editar Transacción'}</DialogTitle>
                 </DialogHeader>
                 <Form {...form}>
-                    <form onSubmit={form.handleSubmit((data) => { onSave(data); onOpenChange(false); })} className="space-y-4">
+                    <form onSubmit={form.handleSubmit(handleFormSubmit)} className="space-y-4">
                         <FormField name="type" control={form.control} render={({ field }) => (
                             <FormItem>
                                 <FormLabel>Tipo</FormLabel>
-                                <Select onValueChange={field.onChange} defaultValue={field.value}>
+                                <Select onValueChange={field.onChange} value={field.value}>
                                     <FormControl><SelectTrigger><SelectValue/></SelectTrigger></FormControl>
                                     <SelectContent>
                                         <SelectItem value="INCOME">Ingreso</SelectItem>
@@ -1379,13 +1473,18 @@ export function TransactionFormDialog({ isOpen, onOpenChange, onSave, item, init
 
                         <div className="grid grid-cols-2 gap-4">
                             <FormField name="amount" control={form.control} render={({ field }) => (
-                                <FormItem><FormLabel>Monto</FormLabel><FormControl><Input type="number" step="0.01" {...field} required onChange={e => field.onChange(Number(e.target.value))}/></FormControl></FormItem>
+                                <FormItem><FormLabel>Monto</FormLabel><FormControl><Input type="number" step="0.01" min="0" {...field} required onChange={e => field.onChange(Number(e.target.value))}/></FormControl></FormItem>
                             )} />
                             <FormField name="date" control={form.control} render={({ field }) => (
                                 <FormItem>
                                     <FormLabel>Fecha</FormLabel>
                                     <FormControl>
-                                        <Input type="date" value={new Date(field.value).toISOString().split('T')[0]} onChange={e => field.onChange(new Date(e.target.value).getTime())} required />
+                                        <Input
+                                            type="date"
+                                            value={toDateInputValue(field.value, defaultYear)}
+                                            onChange={e => field.onChange(fromDateInputValue(e.target.value))}
+                                            required
+                                        />
                                     </FormControl>
                                 </FormItem>
                             )} />
@@ -1393,8 +1492,8 @@ export function TransactionFormDialog({ isOpen, onOpenChange, onSave, item, init
 
                         <FormField name="sourceAccountId" control={form.control} render={({ field }) => (
                             <FormItem>
-                                <FormLabel>{type === 'INCOME' ? 'Cuenta Destino' : type === 'TRANSFER' ? 'Cuenta Origen' : 'Cuenta Origen'}</FormLabel>
-                                <Select onValueChange={field.onChange} value={field.value}>
+                                <FormLabel>{type === 'INCOME' ? 'Cuenta Destino' : 'Cuenta Origen'}</FormLabel>
+                                <Select onValueChange={field.onChange} value={field.value || ''}>
                                     <FormControl><SelectTrigger><SelectValue placeholder="Seleccionar..."/></SelectTrigger></FormControl>
                                     <SelectContent>
                                         {accounts?.map((a: any) => <SelectItem key={a.id} value={a.id}>{a.name}</SelectItem>)}
@@ -1402,7 +1501,7 @@ export function TransactionFormDialog({ isOpen, onOpenChange, onSave, item, init
                                 </Select>
                                 {accounts?.find((a: any) => a.id === field.value && !a.isLiquidCash) && (
                                     <div className="p-3 mt-2 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-md text-xs">
-                                        <strong>Nota:</strong> Esta cuenta no es de dinero líquido. El movimiento no afectará el Flujo de Caja Mensual. Para que lo afecte, deberá registrar un ingreso en una cuenta bancaria/caja real.
+                                        <strong>Nota:</strong> Esta cuenta no es de dinero líquido. El movimiento no afectará el Flujo de Caja Mensual.
                                     </div>
                                 )}
                                 <FormMessage />
@@ -1413,7 +1512,7 @@ export function TransactionFormDialog({ isOpen, onOpenChange, onSave, item, init
                             <FormField name="destinationAccountId" control={form.control} render={({ field }) => (
                                 <FormItem>
                                     <FormLabel>Cuenta Destino</FormLabel>
-                                    <Select onValueChange={field.onChange} value={field.value || undefined}>
+                                    <Select onValueChange={field.onChange} value={field.value || ''}>
                                         <FormControl><SelectTrigger><SelectValue placeholder="Seleccionar..."/></SelectTrigger></FormControl>
                                         <SelectContent>
                                             {accounts?.map((a: any) => <SelectItem key={a.id} value={a.id}>{a.name}</SelectItem>)}
@@ -1432,10 +1531,10 @@ export function TransactionFormDialog({ isOpen, onOpenChange, onSave, item, init
                            <FormField name="categoryId" control={form.control} render={({ field }) => (
                                 <FormItem>
                                     <FormLabel>Categoría</FormLabel>
-                                    <Select onValueChange={field.onChange} value={field.value || undefined}>
+                                    <Select onValueChange={(v: string) => field.onChange(v === '__NONE__' ? '' : v)} value={field.value || '__NONE__'}>
                                         <FormControl><SelectTrigger><SelectValue placeholder="Opcional..."/></SelectTrigger></FormControl>
                                         <SelectContent>
-                                            <SelectItem value="">Ninguna</SelectItem>
+                                            <SelectItem value="__NONE__">Ninguna</SelectItem>
                                             {categories?.filter((c: any) => c.type === type).map((c: any) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
                                         </SelectContent>
                                     </Select>
@@ -1446,19 +1545,41 @@ export function TransactionFormDialog({ isOpen, onOpenChange, onSave, item, init
                         <FormField name="clientId" control={form.control} render={({ field }) => (
                             <FormItem>
                                 <FormLabel>Vincular a Cliente (Opcional)</FormLabel>
-                                <Select onValueChange={field.onChange} value={field.value || undefined}>
+                                <Select onValueChange={(v: string) => field.onChange(v === '__NONE__' ? '' : v)} value={field.value || '__NONE__'}>
                                     <FormControl><SelectTrigger><SelectValue placeholder="Opcional..."/></SelectTrigger></FormControl>
                                     <SelectContent>
-                                        <SelectItem value="">Ninguno</SelectItem>
-                                        {clients?.map((c: any) => <SelectItem key={c.id} value={c.id}>{c.fullName}</SelectItem>)}
+                                        <SelectItem value="__NONE__">Ninguno</SelectItem>
+                                        {clients?.map((c: any) => (
+                                            <SelectItem key={c.id} value={c.id}>
+                                                {c.fullName}{c.documentId ? ` (${c.documentId})` : ''}
+                                            </SelectItem>
+                                        ))}
                                     </SelectContent>
                                 </Select>
                             </FormItem>
                         )} />
 
-                        <DialogFooter>
-                            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancelar</Button>
-                            <Button type="submit">Guardar</Button>
+                        <DialogFooter className="gap-2 sm:justify-between">
+                            {!isNew && onDelete ? (
+                                <Button
+                                    type="button"
+                                    variant="destructive"
+                                    size="sm"
+                                    disabled={isSaving}
+                                    onClick={() => {
+                                        onOpenChange(false);
+                                        onDelete(item);
+                                    }}
+                                >
+                                    <Trash2 className="w-3.5 h-3.5 mr-1.5" /> Eliminar
+                                </Button>
+                            ) : <div />}
+                            <div className="flex gap-2 justify-end">
+                                <Button type="button" variant="ghost" disabled={isSaving} onClick={() => onOpenChange(false)}>Cancelar</Button>
+                                <Button type="submit" disabled={isSaving}>
+                                    {isSaving ? 'Guardando...' : 'Guardar'}
+                                </Button>
+                            </div>
                         </DialogFooter>
                     </form>
                 </Form>
@@ -1468,18 +1589,54 @@ export function TransactionFormDialog({ isOpen, onOpenChange, onSave, item, init
 }
 
 // Account Form Dialog
-export function AccountFormDialog({ isOpen, onOpenChange, onSave, item }: any) {
+export function AccountFormDialog({ isOpen, onOpenChange, onSave, onDelete, item }: any) {
     const isNew = !item;
+    const [isSaving, setIsSaving] = useState(false);
+
+    const buildDefaults = () => item ? {
+        id: item.id,
+        name: item.name || '',
+        type: item.type || 'ASSET',
+        initialBalance: item.initialBalance !== undefined ? Number(item.initialBalance) : (Number(item.balance) || 0),
+        balance: Number(item.balance) || 0,
+        currency: item.currency || 'COP',
+        isLiquidCash: item.isLiquidCash !== undefined ? Boolean(item.isLiquidCash) : true,
+    } : {
+        id: crypto.randomUUID(),
+        name: '',
+        type: 'ASSET',
+        initialBalance: 0,
+        balance: 0,
+        currency: 'COP',
+        isLiquidCash: true,
+    };
+
     const form = useForm({
-        defaultValues: item || {
-            id: crypto.randomUUID(),
-            name: '',
-            type: 'ASSET',
-            balance: 0,
-            currency: 'COP',
-            isLiquidCash: true,
-        }
+        defaultValues: buildDefaults(),
     });
+
+    useEffect(() => {
+        if (isOpen) {
+            form.reset(buildDefaults());
+            setIsSaving(false);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isOpen, item]);
+
+    const handleFormSubmit = async (data: any) => {
+        try {
+            setIsSaving(true);
+            const payload = {
+                ...data,
+                initialBalance: Number(data.initialBalance) || 0,
+                balance: isNew ? (Number(data.initialBalance) || 0) : (Number(item?.balance) ?? Number(data.initialBalance) ?? 0),
+            };
+            await onSave(payload);
+            onOpenChange(false);
+        } finally {
+            setIsSaving(false);
+        }
+    };
 
     return (
         <Dialog open={isOpen} onOpenChange={onOpenChange}>
@@ -1488,14 +1645,14 @@ export function AccountFormDialog({ isOpen, onOpenChange, onSave, item }: any) {
                     <DialogTitle>{isNew ? 'Nueva Cuenta' : 'Editar Cuenta'}</DialogTitle>
                 </DialogHeader>
                 <Form {...form}>
-                    <form onSubmit={form.handleSubmit((data) => { onSave(data); onOpenChange(false); })} className="space-y-4">
+                    <form onSubmit={form.handleSubmit(handleFormSubmit)} className="space-y-4">
                         <FormField name="name" control={form.control} render={({ field }) => (
                             <FormItem><FormLabel>Nombre</FormLabel><FormControl><Input {...field} required /></FormControl></FormItem>
                         )} />
                         <FormField name="type" control={form.control} render={({ field }) => (
                             <FormItem>
                                 <FormLabel>Tipo</FormLabel>
-                                <Select onValueChange={field.onChange} defaultValue={field.value}>
+                                <Select onValueChange={field.onChange} value={field.value}>
                                     <FormControl><SelectTrigger><SelectValue/></SelectTrigger></FormControl>
                                     <SelectContent>
                                         <SelectItem value="ASSET">Activo / Banco</SelectItem>
@@ -1522,16 +1679,32 @@ export function AccountFormDialog({ isOpen, onOpenChange, onSave, item }: any) {
                              </FormItem>
                         )} />
                         <div className="grid grid-cols-2 gap-4">
-                             <FormField name="balance" control={form.control} render={({ field }) => (
-                                <FormItem><FormLabel>Saldo Inicial</FormLabel><FormControl><Input type="number" step="0.01" {...field} onChange={e => field.onChange(Number(e.target.value))} required /></FormControl></FormItem>
+                             <FormField name="initialBalance" control={form.control} render={({ field }) => (
+                                <FormItem><FormLabel>Saldo Base Inicial</FormLabel><FormControl><Input type="number" step="0.01" {...field} onChange={e => field.onChange(Number(e.target.value))} required /></FormControl></FormItem>
                             )} />
                             <FormField name="currency" control={form.control} render={({ field }) => (
                                 <FormItem><FormLabel>Moneda</FormLabel><FormControl><Input {...field} required /></FormControl></FormItem>
                             )} />
                         </div>
-                        <DialogFooter>
-                            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancelar</Button>
-                            <Button type="submit">Guardar</Button>
+                        <DialogFooter className="gap-2 sm:justify-between">
+                            {!isNew && onDelete ? (
+                                <Button
+                                    type="button"
+                                    variant="destructive"
+                                    size="sm"
+                                    disabled={isSaving}
+                                    onClick={() => {
+                                        onOpenChange(false);
+                                        onDelete(item);
+                                    }}
+                                >
+                                    <Trash2 className="w-3.5 h-3.5 mr-1.5" /> Eliminar
+                                </Button>
+                            ) : <div />}
+                            <div className="flex gap-2 justify-end">
+                                <Button type="button" variant="ghost" disabled={isSaving} onClick={() => onOpenChange(false)}>Cancelar</Button>
+                                <Button type="submit" disabled={isSaving}>{isSaving ? 'Guardando...' : 'Guardar'}</Button>
+                            </div>
                         </DialogFooter>
                     </form>
                 </Form>
@@ -1541,18 +1714,47 @@ export function AccountFormDialog({ isOpen, onOpenChange, onSave, item }: any) {
 }
 
 // Category Form Dialog
-export function CategoryFormDialog({ isOpen, onOpenChange, onSave, item }: any) {
+export function CategoryFormDialog({ isOpen, onOpenChange, onSave, onDelete, item }: any) {
     const isNew = !item;
+    const [isSaving, setIsSaving] = useState(false);
+
+    const buildDefaults = () => item ? {
+        id: item.id,
+        name: item.name || '',
+        type: item.type || 'EXPENSE',
+        color: item.color || '#64748b',
+        cashflowImpact: item.cashflowImpact || (item.type === 'INCOME' ? 'positive' : 'negative'),
+        categoryNature: item.categoryNature || 'operative_expense',
+    } : {
+        id: crypto.randomUUID(),
+        name: '',
+        type: 'EXPENSE',
+        color: '#64748b',
+        cashflowImpact: 'negative',
+        categoryNature: 'operative_expense',
+    };
+
     const form = useForm({
-        defaultValues: item || {
-            id: crypto.randomUUID(),
-            name: '',
-            type: 'EXPENSE',
-            color: '#CBD5E1',
-            cashflowImpact: 'negative',
-            categoryNature: 'operative_expense',
-        }
+        defaultValues: buildDefaults(),
     });
+
+    useEffect(() => {
+        if (isOpen) {
+            form.reset(buildDefaults());
+            setIsSaving(false);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isOpen, item]);
+
+    const handleFormSubmit = async (data: any) => {
+        try {
+            setIsSaving(true);
+            await onSave(data);
+            onOpenChange(false);
+        } finally {
+            setIsSaving(false);
+        }
+    };
 
     return (
         <Dialog open={isOpen} onOpenChange={onOpenChange}>
@@ -1561,14 +1763,14 @@ export function CategoryFormDialog({ isOpen, onOpenChange, onSave, item }: any) 
                     <DialogTitle>{isNew ? 'Nueva Categoría' : 'Editar Categoría'}</DialogTitle>
                 </DialogHeader>
                 <Form {...form}>
-                    <form onSubmit={form.handleSubmit((data) => { onSave(data); onOpenChange(false); })} className="space-y-4">
+                    <form onSubmit={form.handleSubmit(handleFormSubmit)} className="space-y-4">
                         <FormField name="name" control={form.control} render={({ field }) => (
                             <FormItem><FormLabel>Nombre</FormLabel><FormControl><Input {...field} required /></FormControl></FormItem>
                         )} />
                         <FormField name="type" control={form.control} render={({ field }) => (
                             <FormItem>
                                 <FormLabel>Tipo</FormLabel>
-                                <Select onValueChange={field.onChange} defaultValue={field.value}>
+                                <Select onValueChange={field.onChange} value={field.value}>
                                     <FormControl><SelectTrigger><SelectValue/></SelectTrigger></FormControl>
                                     <SelectContent>
                                         <SelectItem value="INCOME">Ingreso</SelectItem>
@@ -1590,7 +1792,7 @@ export function CategoryFormDialog({ isOpen, onOpenChange, onSave, item }: any) 
                             <FormField name="categoryNature" control={form.control} render={({ field }) => (
                                 <FormItem>
                                     <FormLabel>Naturaleza del Gasto</FormLabel>
-                                    <Select onValueChange={field.onChange} defaultValue={field.value}>
+                                    <Select onValueChange={field.onChange} value={field.value}>
                                         <FormControl><SelectTrigger><SelectValue placeholder="Seleccione..."/></SelectTrigger></FormControl>
                                         <SelectContent>
                                             <SelectItem value="direct_cost">Costo Directo (Ligado a Servicio)</SelectItem>
@@ -1604,7 +1806,7 @@ export function CategoryFormDialog({ isOpen, onOpenChange, onSave, item }: any) 
                         <FormField name="cashflowImpact" control={form.control} render={({ field }) => (
                             <FormItem>
                                 <FormLabel>Impacto en Flujo de Caja</FormLabel>
-                                <Select onValueChange={field.onChange} defaultValue={field.value}>
+                                <Select onValueChange={field.onChange} value={field.value}>
                                     <FormControl><SelectTrigger><SelectValue placeholder="Seleccione..."/></SelectTrigger></FormControl>
                                     <SelectContent>
                                         <SelectItem value="positive">Positivo (Suma dinero real al banco)</SelectItem>
@@ -1614,9 +1816,25 @@ export function CategoryFormDialog({ isOpen, onOpenChange, onSave, item }: any) 
                                 </Select>
                             </FormItem>
                         )} />
-                        <DialogFooter>
-                            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancelar</Button>
-                            <Button type="submit">Guardar</Button>
+                        <DialogFooter className="gap-2 sm:justify-between">
+                            {!isNew && onDelete ? (
+                                <Button
+                                    type="button"
+                                    variant="destructive"
+                                    size="sm"
+                                    disabled={isSaving}
+                                    onClick={() => {
+                                        onOpenChange(false);
+                                        onDelete(item);
+                                    }}
+                                >
+                                    <Trash2 className="w-3.5 h-3.5 mr-1.5" /> Eliminar
+                                </Button>
+                            ) : <div />}
+                            <div className="flex gap-2 justify-end">
+                                <Button type="button" variant="ghost" disabled={isSaving} onClick={() => onOpenChange(false)}>Cancelar</Button>
+                                <Button type="submit" disabled={isSaving}>{isSaving ? 'Guardando...' : 'Guardar'}</Button>
+                            </div>
                         </DialogFooter>
                     </form>
                 </Form>

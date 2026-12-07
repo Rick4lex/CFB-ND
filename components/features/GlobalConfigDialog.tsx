@@ -4,7 +4,7 @@ import { useAppStore } from '../../lib/store';
 import { 
     Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription,
     Tabs, TabsList, TabsTrigger, Button, Input, Switch, ScrollArea, 
-    Table, TableHeader, TableRow, TableHead, TableBody, TableCell, Separator
+    Separator, Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter
 } from '../ui/Shared';
 import { Save, Download, Upload, PlusCircle, Trash2, X, Settings2, Database, LifeBuoy } from 'lucide-react';
 import { useToast } from '../../hooks/use-toast';
@@ -14,6 +14,7 @@ export function GlobalConfigSidebar({ isOpen, onOpenChange }: { isOpen: boolean;
     const { toast } = useToast();
     const fileInputRef = useRef<HTMLInputElement>(null);
     const [activeTab, setActiveTab] = useState('services');
+    const [pendingRestoreData, setPendingRestoreData] = useState<any>(null);
 
     // Local state for edits
     const [tempServices, setTempServices] = useState(config.servicesCatalog);
@@ -68,6 +69,7 @@ export function GlobalConfigSidebar({ isOpen, onOpenChange }: { isOpen: boolean;
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);
+            URL.revokeObjectURL(url);
             toast({ title: "Copia de Seguridad Generada", description: "Archivo descargado correctamente." });
         } catch (e) {
             console.error(e);
@@ -80,34 +82,37 @@ export function GlobalConfigSidebar({ isOpen, onOpenChange }: { isOpen: boolean;
         if (!file) return;
 
         const reader = new FileReader();
-        reader.onload = async (e) => {
+        reader.onload = (e) => {
             try {
                 const content = e.target?.result as string;
                 const parsed = JSON.parse(content);
                 const incomingData = parsed.data || parsed;
                 
                 if (!Array.isArray(incomingData.clients)) throw new Error("Archivo inválido.");
-
-                if (window.confirm("¿Restaurar todos los datos? Se borrará la información actual.")) {
-                    const { setClients, setAdvisors, setEntities, setConfig, setCotizadorProfiles, setBrandingElements } = useAppStore.getState();
-                    if (incomingData.clients) setClients(incomingData.clients);
-                    if (incomingData.advisors) setAdvisors(incomingData.advisors);
-                    if (incomingData.entities) setEntities(incomingData.entities);
-                    if (incomingData.config) setConfig(incomingData.config);
-                    if (incomingData.cotizadorProfiles) setCotizadorProfiles(incomingData.cotizadorProfiles);
-                    if (incomingData.brandingElements) setBrandingElements(incomingData.brandingElements);
-                    
-                    toast({ title: "Datos Restaurados", description: "Reiniciando plataforma..." });
-                    setTimeout(() => window.location.reload(), 800);
-                }
-            } catch (error) {
+                setPendingRestoreData(incomingData);
+            } catch {
                 toast({ variant: "destructive", title: "Error", description: "El archivo no es compatible." });
             }
         };
         reader.readAsText(file);
+        event.target.value = '';
+    };
+
+    const confirmRestore = () => {
+        if (!pendingRestoreData) return;
+        const { setClients, setAdvisors, setEntities, setConfig, setCotizadorProfiles, setBrandingElements } = useAppStore.getState();
+        if (pendingRestoreData.clients) setClients(pendingRestoreData.clients);
+        if (pendingRestoreData.advisors) setAdvisors(pendingRestoreData.advisors);
+        if (pendingRestoreData.entities) setEntities(pendingRestoreData.entities);
+        if (pendingRestoreData.config) setConfig(pendingRestoreData.config);
+        if (pendingRestoreData.cotizadorProfiles) setCotizadorProfiles(pendingRestoreData.cotizadorProfiles);
+        if (pendingRestoreData.brandingElements) setBrandingElements(pendingRestoreData.brandingElements);
+        setPendingRestoreData(null);
+        toast({ title: "Datos Restaurados", description: "El respaldo local ha sido aplicado correctamente." });
     };
 
     return (
+        <>
         <Sheet open={isOpen} onOpenChange={onOpenChange}>
             <SheetContent side="right" className="flex flex-col h-full p-0 overflow-hidden sm:w-[500px]">
                 <div className="p-6 pb-2">
@@ -236,5 +241,21 @@ export function GlobalConfigSidebar({ isOpen, onOpenChange }: { isOpen: boolean;
                 </div>
             </SheetContent>
         </Sheet>
+
+        <Dialog open={Boolean(pendingRestoreData)} onOpenChange={(open: boolean) => !open && setPendingRestoreData(null)}>
+            <DialogContent className="sm:max-w-sm">
+                <DialogHeader>
+                    <DialogTitle>Confirmar Restauración</DialogTitle>
+                    <DialogDescription>
+                        ¿Restaurar todos los datos locales desde este respaldo? La información local actual será reemplazada.
+                    </DialogDescription>
+                </DialogHeader>
+                <DialogFooter>
+                    <Button variant="ghost" onClick={() => setPendingRestoreData(null)}>Cancelar</Button>
+                    <Button variant="destructive" onClick={confirmRestore}>Restaurar</Button>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
+        </>
     );
 }

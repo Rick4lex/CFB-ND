@@ -1,0 +1,3 @@
+shardKey,domain,year,spreadsheetId,spreadsheetUrl,status,origin,txCount,rowCount,openingBalancesJson,createdAt,updatedAt
+CRM_MAIN,CRM,,1QoHsO2IoHOxDHFBjjfh4LyVYcHpEAEi1o86nMgx40nc,https://docs.google.com/spreadsheets/d/1QoHsO2IoHOxDHFBjjfh4LyVYcHpEAEi1o86nMgx40nc/edit,ACTIVE,MANUAL,0,98,{},2026-11-30T22:42:00-05:00,2026-12-01T04:31:01.983Z
+FINANCE_2026,FINANCE,2026,17_kPKjyp2Nj_-zdTV0gYEbCgX4QBWGsSC3oszBHcPsk,https://docs.google.com/spreadsheets/d/17_kPKjyp2Nj_-zdTV0gYEbCgX4QBWGsSC3oszBHcPsk/edit,ACTIVE,MANUAL,0,0,{},2026-11-30T22:42:00-05:00,2026-11-30T22:42:00-05:00

@@ -1,194 +1,275 @@
-
+import { useState } from 'react';
 import { useAppStore } from '../lib/store';
 import { useToast } from './use-toast';
 import { clientSchema } from '../lib/schemas';
-import { ClientWithMultiple, Client } from '../lib/types';
+import { gasClient } from '../lib/api/gasClient';
+import { ClientWithMultiple, Client, Advisor } from '../lib/types';
 
 export const useClientOperations = () => {
-  const { 
-    clients, 
-    advisors, 
-    addClient, 
-    updateClient, 
-    removeClient, 
-    setClients, 
-    setAdvisors 
+  const {
+    clients,
+    clientsLite,
+    advisors,
+    isAuthenticated,
+    addClient,
+    updateClient,
+    removeClient,
+    setClients,
+    setAdvisors,
+    loadClientsLite,
+    saveMasterCollectionToGas,
   } = useAppStore();
-  
+
   const { toast } = useToast();
+  const [isMutating, setIsMutating] = useState(false);
 
   /**
-   * Gestiona el guardado de clientes (Creación, Edición o Carga Masiva).
-   * Persiste automáticamente en localStorage a través del store.
-   * @returns true si la operación fue exitosa, false si falló.
+   * Guarda un cliente (Creación, Edición o Importación Masiva CSV).
+   * Sincroniza directamente con CFBND_CRM_DB en Google Sheets cuando hay sesión activa.
    */
-  const saveClient = (saveData: ClientWithMultiple): boolean => {
-    console.log("3. [Hook] Iniciando operación saveClient. Datos:", saveData);
+  const saveClient = async (saveData: ClientWithMultiple): Promise<boolean> => {
+    setIsMutating(true);
     try {
-        // CASO 1: Importación Masiva (CSV)
-        if (saveData.addMultiple) { 
-            console.log("3.1 [Hook] Modo Importación Masiva detectado.");
-            const { updatedClients, updatedAdvisors } = saveData.addMultiple(clients, advisors); 
-            // setClients sobrescribe el array, persistencia automática
-            setClients(updatedClients);
-            setAdvisors(updatedAdvisors);
-            toast({ 
-                title: "Importación completada", 
-                description: `${updatedClients.length - clients.length} nuevos registros procesados.` 
-            });
-            return true;
-        } 
-        
-        // CASO 2: Cliente Individual (Crear/Editar)
-        const clientData = saveData.client;
-        console.log("4. [Hook] Procesando cliente individual:", clientData);
-        
-        // Validación de Esquema
-        const validationResult = clientSchema.safeParse(clientData);
-        
-        if (!validationResult.success) {
-            const errorMessage = validationResult.error.issues[0]?.message || "Datos inválidos";
-            console.error("5. [Hook] Error de validación Zod:", validationResult.error);
-            toast({ 
-                variant: "destructive", 
-                title: "Error de validación", 
-                description: errorMessage 
-            });
-            return false;
-        }
-        console.log("5. [Hook] Validación Zod exitosa.");
+      // CASO 1: Importación Masiva (CSV)
+      if (saveData.addMultiple) {
+        const baseClients =
+          clientsLite.length > 0
+            ? (clientsLite as unknown as Client[])
+            : clients;
+        const { updatedClients, updatedAdvisors } = saveData.addMultiple(baseClients, advisors);
 
-        // Validación de Unicidad de Documento - Lógica Mejorada
-        
-        // 1. Identificar si estamos editando un cliente existente
-        // Usamos conversión a String para asegurar compatibilidad con IDs numéricos antiguos
-        const originalClient = clients.find(c => String(c.id) === String(clientData.id));
-        
-        // 2. Determinar si es necesario verificar duplicados
-        let shouldCheckDuplicate = true;
-        
-        if (originalClient) {
-            // Normalizamos a string y trim para comparar de forma segura
-            const originalDoc = String(originalClient.documentId).trim();
-            const newDoc = String(clientData.documentId).trim();
-            
-            if (originalDoc === newDoc) {
-                // Si el documento es el mismo, no verificamos duplicados contra la base de datos.
-                shouldCheckDuplicate = false;
-            }
+        if (isAuthenticated) {
+          // Sincronizar nuevos asesores si surgieron del CSV
+          if (updatedAdvisors.length !== advisors.length) {
+            await saveMasterCollectionToGas('advisors', updatedAdvisors);
+          }
+
+          // Subir en bloques de 250 registros para evitar timeouts de GAS
+          let inserted = 0;
+          let updated = 0;
+          const chunkSize = 250;
+          for (let i = 0; i < updatedClients.length; i += chunkSize) {
+            const chunk = updatedClients.slice(i, i + chunkSize);
+            const res = await gasClient.clientsBulkUpsert(chunk, true);
+            inserted += res.inserted;
+            updated += res.updated;
+          }
+
+          setAdvisors(updatedAdvisors);
+          await loadClientsLite(true).catch(() => {});
+          toast({
+            title: 'Importación sincronizada en Sheets',
+            description: `Agregados: ${inserted} · Actualizados: ${updated} en CFBND_CRM_DB.`,
+          });
+          return true;
         }
 
-        if (shouldCheckDuplicate) {
-            const duplicate = clients.find(c => {
-                // Coincidencia de documento (normalizado)
-                const sameDoc = String(c.documentId).trim() === String(clientData.documentId).trim();
-                
-                // Excluirse a sí mismo de la búsqueda
-                const isSelf = c.id && clientData.id && String(c.id) === String(clientData.id);
-                
-                return sameDoc && !isSelf;
-            });
-
-            if (duplicate) {
-                console.warn(`6. [Hook] Bloqueo por duplicado. ID entrante: ${clientData.id}, ID existente: ${duplicate.id}`);
-                toast({ 
-                    variant: "destructive", 
-                    title: "Documento Duplicado", 
-                    description: `El documento ${clientData.documentId} ya pertenece a ${duplicate.fullName}.` 
-                });
-                return false;
-            }
-        }
-
-        const exists = clients.some(c => String(c.id) === String(clientData.id));
-        console.log(`6. [Hook] Verificación de existencia para ID ${clientData.id}: ${exists}`);
-        
-        if (exists) {
-            // Actualización (UPDATE)
-            console.log("7. [Hook] Ejecutando updateClient en Store...");
-            updateClient(clientData);
-            toast({ 
-                title: "Datos actualizados", 
-                description: `Se guardaron los cambios para ${clientData.fullName}` 
-            });
-        } else {
-            // Creación (CREATE)
-            console.log("7. [Hook] Ejecutando addClient en Store...");
-            addClient(clientData);
-            toast({ 
-                title: "Cliente registrado", 
-                description: `${clientData.fullName} ha sido añadido exitosamente.` 
-            });
-        }
-
+        setClients(updatedClients);
+        setAdvisors(updatedAdvisors);
+        toast({
+          title: 'Importación completada',
+          description: `${Math.max(0, updatedClients.length - clients.length)} nuevos registros procesados.`,
+        });
         return true;
-    } catch (error) {
-        console.error("Error CRÍTICO en operación de cliente:", error);
-        toast({ 
-            variant: "destructive", 
-            title: "Error del sistema", 
-            description: "No se pudieron guardar los cambios. Verifique la consola." 
+      }
+
+      // CASO 2: Cliente Individual (Crear/Editar)
+      const clientData = saveData.client;
+      const validationResult = clientSchema.safeParse(clientData);
+      if (!validationResult.success) {
+        const errorMessage = validationResult.error.issues[0]?.message || 'Datos inválidos';
+        toast({
+          variant: 'destructive',
+          title: 'Error de validación',
+          description: errorMessage,
         });
         return false;
+      }
+
+      // Validación de unicidad de documento usando el índice ligero completo (o store local)
+      const referencePool = clientsLite.length > 0 ? clientsLite : clients;
+      const originalClient = referencePool.find((c) => String(c.id) === String(clientData.id));
+      let shouldCheckDuplicate = true;
+      if (originalClient) {
+        if (String(originalClient.documentId).trim() === String(clientData.documentId).trim()) {
+          shouldCheckDuplicate = false;
+        }
+      }
+
+      if (shouldCheckDuplicate && clientData.documentId) {
+        const duplicate = referencePool.find((c) => {
+          const sameDoc = String(c.documentId).trim() === String(clientData.documentId).trim();
+          const isSelf = c.id && clientData.id && String(c.id) === String(clientData.id);
+          return sameDoc && !isSelf;
+        });
+
+        if (duplicate) {
+          toast({
+            variant: 'destructive',
+            title: 'Documento duplicado',
+            description: `El documento ${clientData.documentId} ya pertenece a ${duplicate.fullName}.`,
+          });
+          return false;
+        }
+      }
+
+      if (isAuthenticated) {
+        const res = await gasClient.clientUpsert(clientData);
+        const persisted = res.client;
+
+        const existsLocal = clients.some((c) => String(c.id) === String(persisted.id));
+        if (existsLocal) {
+          updateClient(persisted);
+        } else {
+          addClient(persisted);
+        }
+
+        await loadClientsLite(true).catch(() => {});
+
+        toast({
+          title: res.action === 'updated' ? 'Cliente actualizado en Sheets' : 'Cliente registrado en Sheets',
+          description: `${persisted.fullName} se guardó correctamente en CFBND_CRM_DB.`,
+        });
+        return true;
+      }
+
+      // Fallback offline / local
+      const exists = clients.some((c) => String(c.id) === String(clientData.id));
+      if (exists) {
+        updateClient(clientData);
+        toast({
+          title: 'Datos actualizados',
+          description: `Se guardaron los cambios para ${clientData.fullName}.`,
+        });
+      } else {
+        addClient(clientData);
+        toast({
+          title: 'Cliente registrado',
+          description: `${clientData.fullName} ha sido añadido exitosamente.`,
+        });
+      }
+      return true;
+    } catch (error) {
+      toast({
+        variant: 'destructive',
+        title: 'Error guardando cliente',
+        description: error instanceof Error ? error.message : 'No se pudieron guardar los cambios.',
+      });
+      return false;
+    } finally {
+      setIsMutating(false);
     }
   };
 
   /**
-   * Elimina un cliente por su ID (DELETE).
+   * Elimina un cliente (soft-delete en Google Sheets + limpieza local).
    */
-  const deleteClient = (clientId: string) => {
-    const clientToDelete = clients.find(c => c.id === clientId);
-    if (!clientToDelete) return;
+  const deleteClient = async (clientId: string, clientName?: string): Promise<boolean> => {
+    setIsMutating(true);
+    try {
+      const targetName =
+        clientName ||
+        clientsLite.find((c) => c.id === clientId)?.fullName ||
+        clients.find((c) => c.id === clientId)?.fullName ||
+        'el cliente';
 
-    removeClient(clientId);
-    
-    toast({ 
-        title: "Cliente eliminado", 
-        description: `Se ha eliminado a ${clientToDelete.fullName} de la base de datos.` 
-    });
+      if (isAuthenticated) {
+        await gasClient.clientDelete(clientId);
+        removeClient(clientId);
+        await loadClientsLite(true).catch(() => {});
+        toast({
+          title: 'Cliente eliminado',
+          description: `${targetName} fue archivado correctamente en Google Sheets.`,
+        });
+        return true;
+      }
+
+      removeClient(clientId);
+      toast({
+        title: 'Cliente eliminado',
+        description: `Se ha eliminado a ${targetName} de la base de datos.`,
+      });
+      return true;
+    } catch (error) {
+      toast({
+        variant: 'destructive',
+        title: 'No se pudo eliminar',
+        description: error instanceof Error ? error.message : 'Error al eliminar el cliente.',
+      });
+      return false;
+    } finally {
+      setIsMutating(false);
+    }
   };
 
   /**
-   * REPARACIÓN DE REGISTRO
-   * Elimina el registro corrupto/bloqueado antiguo y crea uno nuevo con los datos corregidos.
+   * Edita / repara un registro preservando su ID original para mantener el historial de facturas y LTV.
    */
-  const repairClient = (oldClientId: string, newClientData: Client) => {
-      try {
-          // 1. Validar los datos nuevos antes de borrar nada
-          const validationResult = clientSchema.safeParse(newClientData);
-          if (!validationResult.success) {
-              const errorMessage = validationResult.error.issues[0]?.message || "Datos inválidos para reparación";
-              toast({ variant: "destructive", title: "No se pudo reparar", description: errorMessage });
-              return false;
-          }
-
-          // 2. Eliminar registro corrupto anterior
-          removeClient(oldClientId);
-          
-          // 3. Crear nuevo registro con ID limpio
-          const newId = crypto.randomUUID();
-          const cleanClient = { 
-              ...newClientData, 
-              id: newId,
-              // Aseguramos que arrays nulos se inicialicen
-              contractedServices: newClientData.contractedServices || [],
-              beneficiaries: newClientData.beneficiaries || [],
-              credentials: newClientData.credentials || []
-          };
-          
-          addClient(cleanClient);
-          
-          toast({ 
-              title: "Registro Reparado", 
-              description: `Se creó un registro limpio para ${newClientData.fullName} y se eliminó el anterior.` 
-          });
-          return true;
-      } catch (e) {
-          console.error("Error reparando cliente", e);
-          toast({ variant: "destructive", title: "Error Crítico", description: "Falló la reparación del registro." });
-          return false;
+  const repairClient = async (oldClientId: string, newClientData: Client): Promise<boolean> => {
+    setIsMutating(true);
+    try {
+      const validationResult = clientSchema.safeParse(newClientData);
+      if (!validationResult.success) {
+        const errorMessage = validationResult.error.issues[0]?.message || 'Datos inválidos';
+        toast({ variant: 'destructive', title: 'No se pudo actualizar', description: errorMessage });
+        return false;
       }
+
+      const cleanClient: Client = {
+        ...newClientData,
+        id: oldClientId || crypto.randomUUID(),
+        contractedServices: newClientData.contractedServices || [],
+        beneficiaries: newClientData.beneficiaries || [],
+        credentials: newClientData.credentials || [],
+      };
+
+      if (isAuthenticated) {
+        const res = await gasClient.clientUpsert(cleanClient);
+        const persisted = res.client;
+        const existsLocal = clients.some((c) => String(c.id) === String(persisted.id));
+        if (existsLocal) {
+          updateClient(persisted);
+        } else {
+          addClient(persisted);
+        }
+        await loadClientsLite(true).catch(() => {});
+        toast({
+          title: 'Registro actualizado en Sheets',
+          description: `Los datos de ${persisted.fullName} se actualizaron preservando su historial.`,
+        });
+        return true;
+      }
+
+      updateClient(cleanClient);
+      toast({
+        title: 'Registro actualizado',
+        description: `Se guardaron los datos corregidos para ${cleanClient.fullName}.`,
+      });
+      return true;
+    } catch (error) {
+      toast({
+        variant: 'destructive',
+        title: 'Error actualizando cliente',
+        description: error instanceof Error ? error.message : 'No se pudo actualizar el registro.',
+      });
+      return false;
+    } finally {
+      setIsMutating(false);
+    }
   };
 
-  return { saveClient, deleteClient, repairClient };
+  const syncAdvisorsToSheets = async (newAdvisors: Advisor[]) => {
+    setAdvisors(newAdvisors);
+    if (isAuthenticated) {
+      await saveMasterCollectionToGas('advisors', newAdvisors);
+    }
+  };
+
+  return {
+    saveClient,
+    deleteClient,
+    repairClient,
+    syncAdvisorsToSheets,
+    isMutating,
+  };
 };

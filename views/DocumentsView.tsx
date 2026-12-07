@@ -14,6 +14,8 @@ import {
 } from '../components/ui/Shared';
 import { useToast } from '../hooks/use-toast';
 import { useInvoiceBuilder, type InvoiceItem } from '../hooks/useInvoiceBuilder';
+import { gasClient } from '../lib/api/gasClient';
+import type { CommissionsReportResponse } from '../lib/api/types';
 
 type DocumentTab = 'individual' | 'group' | 'commission';
 
@@ -31,7 +33,34 @@ const MONTHS_ES = Array.from({ length: 12 }, (_, i) => {
 export const DocumentsView = () => {
   const location = useLocation();
   const { toast } = useToast();
-  const { clients, advisors, config, catalogServices, addInvoice } = useAppStore();
+  const {
+    clients: localClients,
+    clientsLite,
+    isLoadingClientsLite,
+    advisors,
+    config,
+    catalogServices,
+    isAuthenticated,
+    authSession,
+    addInvoice,
+    loadClientsLite,
+  } = useAppStore();
+
+  const canWrite = !isAuthenticated || authSession?.role === 'ADMIN' || authSession?.role === 'OPERATOR';
+
+  // Usar índice ligero completo desde Google Sheets cuando haya sesión activa
+  const clients = useMemo<Client[]>(() => {
+    if (isAuthenticated && clientsLite.length > 0) {
+      return clientsLite as unknown as Client[];
+    }
+    return localClients;
+  }, [isAuthenticated, clientsLite, localClients]);
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      loadClientsLite(false).catch(() => {});
+    }
+  }, [isAuthenticated, loadClientsLite]);
 
   // Active Pill Tab
   const [activeTab, setActiveTab] = useState<DocumentTab>('individual');
@@ -52,9 +81,12 @@ export const DocumentsView = () => {
   const [reportMonth, setReportMonth] = useState(new Date().getMonth());
   const [reportYear, setReportYear] = useState(new Date().getFullYear());
   const [reportStatus, setReportStatus] = useState('Liquidado');
+  const [remoteCommissionReport, setRemoteCommissionReport] = useState<CommissionsReportResponse | null>(null);
+  const [isLoadingCommissions, setIsLoadingCommissions] = useState(false);
 
-  // Image Generation State
+  // Image Generation & Saving State
   const [isGenerating, setIsGenerating] = useState(false);
+  const [isSavingInvoice, setIsSavingInvoice] = useState(false);
   const [generatedImage, setGeneratedImage] = useState<string | null>(null);
   const [isPreviewModalOpen, setIsPreviewModalOpen] = useState(false);
   const [captureTarget, setCaptureTarget] = useState<'individual' | 'group' | null>(null);
@@ -167,7 +199,7 @@ export const DocumentsView = () => {
     setGeneratedImage(null);
   };
 
-  const handleSaveInvoiceToStore = () => {
+  const handleSaveInvoiceToStore = async () => {
       try {
           const isIndividual = activePreviewType === 'individual';
           const client = isIndividual ? clientForInvoice : groupPayerClient;
@@ -185,7 +217,7 @@ export const DocumentsView = () => {
                return;
           }
 
-          const invoiceId = `INV-${crypto.randomUUID().split('-')[0].toUpperCase()}`;
+          const invoiceId = `INV-${date.slice(0, 4)}-${crypto.randomUUID().split('-')[0].toUpperCase()}`;
 
           const mappedItems = additionalItems.map(i => ({
               description: i.description,
@@ -204,21 +236,40 @@ export const DocumentsView = () => {
               });
           });
 
-          const createdDate = new Date(date).getTime();
+          const createdDate = new Date(date + 'T12:00:00').getTime();
           if (isNaN(createdDate)) {
                toast({ variant: 'destructive', title: 'Error', description: 'La fecha parseada es inválida.' });
                return;
           }
 
-          addInvoice({
+          const newInvoice = {
               id: invoiceId,
               clientId: client.id,
               date: date,
               dueDate: new Date(createdDate + 15 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
               totalAmount: totalAmount || 0,
-              status: 'Pendiente',
+              status: 'Pendiente' as const,
               items: mappedItems
-          });
+          };
+
+          if (isAuthenticated) {
+              setIsSavingInvoice(true);
+              try {
+                  const res = await gasClient.invoiceUpsert(newInvoice);
+                  addInvoice(res.invoice);
+                  loadClientsLite(true).catch(() => {});
+                  toast({
+                      title: 'Cuenta por cobrar registrada en Sheets',
+                      description: `Factura ${res.invoice.id} guardada en CFBND_FINANCE_${res.year} y saldo actualizado.`,
+                  });
+                  setIsPreviewModalOpen(false);
+              } finally {
+                  setIsSavingInvoice(false);
+              }
+              return;
+          }
+
+          addInvoice(newInvoice);
 
           useAppStore.getState().addTransaction({
               id: `TX-${crypto.randomUUID().split('-')[0].toUpperCase()}`,
@@ -238,7 +289,7 @@ export const DocumentsView = () => {
           });
           setIsPreviewModalOpen(false);
       } catch (err: any) {
-          toast({ variant: 'destructive', title: 'Error Interno', description: err.message });
+          toast({ variant: 'destructive', title: 'Error guardando factura', description: err.message });
       }
   };
 
@@ -325,33 +376,123 @@ export const DocumentsView = () => {
       link.click();
   };
 
-  // Reports
-  const commissionReportData = useMemo(() => {
+  // Consulta de comisiones en servidor (COMMISSIONS_REPORT) cuando hay sesión GAS
+  useEffect(() => {
+    if (!isAuthenticated || activeTab !== 'commission' || !reportAdvisor) {
+      setRemoteCommissionReport(null);
+      return;
+    }
+
+    let cancelled = false;
+    setIsLoadingCommissions(true);
+
+    const mm = String(reportMonth + 1).padStart(2, '0');
+    const lastDay = new Date(reportYear, reportMonth + 1, 0).getDate();
+    const fromDate = `${reportYear}-${mm}-01`;
+    const toDate = `${reportYear}-${mm}-${String(lastDay).padStart(2, '0')}`;
+    const advisorObj = advisors.find((a) => a.name === reportAdvisor);
+
+    gasClient
+      .commissionsReport({
+        advisorId: advisorObj?.id || reportAdvisor,
+        fromDate,
+        toDate,
+      })
+      .then((res) => {
+        if (!cancelled) setRemoteCommissionReport(res);
+      })
+      .catch(() => {
+        if (!cancelled) setRemoteCommissionReport(null);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingCommissions(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, activeTab, reportAdvisor, reportMonth, reportYear, advisors]);
+
+  // Filas unificadas del reporte de comisiones (servidor GAS o cálculo local)
+  const commissionRows = useMemo(() => {
     if (!reportAdvisor) return [];
-    return clients.filter(client => {
+
+    if (isAuthenticated && remoteCommissionReport) {
+      return remoteCommissionReport.items.map((item) => {
+        const detailSummary =
+          item.services && item.services.length > 0
+            ? item.services
+                .map((s) =>
+                  s.ruleType === 'fixed'
+                    ? `${s.serviceName}: ${formatCurrency(s.ruleValue)} fijo`
+                    : `${s.serviceName}: ${s.ruleValue}%`
+                )
+                .join(' · ')
+            : 'Base asesor';
+        return {
+          clientId: item.clientId,
+          clientName: item.clientName,
+          servicesCost: item.baseAmount,
+          commissionDisplay: detailSummary,
+          commission: item.commissionAmount,
+        };
+      });
+    }
+
+    const filtered = clients.filter((client) => {
       if (!client.entryDate) return false;
-      const entryDate = new Date(client.entryDate);
-      return client.assignedAdvisor === reportAdvisor &&
-             entryDate.getMonth() === reportMonth &&
-             entryDate.getFullYear() === reportYear;
+      const entryDate = new Date(client.entryDate + 'T12:00:00');
+      return (
+        client.assignedAdvisor === reportAdvisor &&
+        entryDate.getMonth() === reportMonth &&
+        entryDate.getFullYear() === reportYear
+      );
     });
-  }, [clients, reportAdvisor, reportMonth, reportYear]);
+
+    return filtered.map((client) => {
+      const servicesCost =
+        client.contractedServices?.reduce((acc, serviceIdentifier) => acc + resolveService(serviceIdentifier).price, 0) || 0;
+
+      let commission = 0;
+      let commissionDisplay = 'N/A';
+
+      if (typeof client.advisorCommissionAmount === 'number' && client.advisorCommissionAmount > 0) {
+        commission = client.advisorCommissionAmount;
+        commissionDisplay = client.advisorCommissionPercentage
+          ? `${client.advisorCommissionPercentage}% (Histórico)`
+          : 'Valor Fijo (Histórico)';
+      } else {
+        const advisorDetails = advisors.find((a) => a.name === client.assignedAdvisor);
+        if (advisorDetails) {
+          const { commission: calcComm, commissionDisplay: calcDisp } = calculateAdvisorCommission(
+            advisorDetails,
+            client.contractedServices || [],
+            catalogServices
+          );
+          commission = calcComm;
+          commissionDisplay = calcDisp;
+        }
+      }
+
+      return {
+        clientId: client.id,
+        clientName: client.fullName,
+        servicesCost,
+        commissionDisplay,
+        commission,
+      };
+    });
+  }, [isAuthenticated, remoteCommissionReport, clients, reportAdvisor, reportMonth, reportYear, advisors, catalogServices, resolveService]);
 
   const totalCommission = useMemo(() => {
-    return commissionReportData.reduce((total, client) => {
-      if (typeof client.advisorCommissionAmount === 'number') {
-          return total + client.advisorCommissionAmount;
-      }
-      const advisorDetails = advisors.find(a => a.name === reportAdvisor);
-      if (!advisorDetails) return total;
-
-      const { commission } = calculateAdvisorCommission(advisorDetails, client.contractedServices || [], catalogServices);
-      return total + commission;
-    }, 0);
-  }, [commissionReportData, advisors, reportAdvisor, catalogServices]);
+    if (isAuthenticated && remoteCommissionReport) {
+      return remoteCommissionReport.grandTotalCommission;
+    }
+    return commissionRows.reduce((sum, row) => sum + row.commission, 0);
+  }, [isAuthenticated, remoteCommissionReport, commissionRows]);
 
   const handleGenerateCommissionReport = () => {
-     if (commissionReportData.length === 0) {
+     if (commissionRows.length === 0) {
       toast({ variant: 'destructive', title: 'Sin Datos', description: 'No se encontraron clientes para este asesor en el periodo seleccionado.' });
       return;
     }
@@ -359,45 +500,20 @@ export const DocumentsView = () => {
   };
 
   const handleExportCSV = () => {
-    if (commissionReportData.length === 0) {
+    if (commissionRows.length === 0) {
       toast({ variant: 'destructive', title: 'Sin Datos', description: 'No hay datos para exportar.' });
       return;
     }
 
-    const csvData = commissionReportData.map(client => {
-      const servicesCost = client.contractedServices?.reduce((acc, serviceIdentifier) => {
-          return acc + resolveService(serviceIdentifier).price;
-      }, 0) || 0;
-
-      let commission = 0;
-      let commissionDisplay = "N/A";
-
-      if (typeof client.advisorCommissionAmount === 'number') {
-          commission = client.advisorCommissionAmount;
-          if (client.advisorCommissionPercentage) {
-              commissionDisplay = `${client.advisorCommissionPercentage}% (Histórico)`;
-          } else {
-              commissionDisplay = "Valor Fijo (Histórico)";
-          }
-      } else {
-          const advisorDetails = advisors.find(a => a.name === client.assignedAdvisor);
-          if(advisorDetails){
-              const { commission: calcComm, commissionDisplay: calcDisp } = calculateAdvisorCommission(advisorDetails, client.contractedServices || [], catalogServices);
-              commission = calcComm;
-              commissionDisplay = calcDisp;
-          }
-      }
-
-      return {
-        'Asesor': reportAdvisor,
-        'Periodo': `${MONTHS_ES[reportMonth]} ${reportYear}`,
-        'Cliente': client.fullName,
-        'Costo Total Trámites': servicesCost,
-        'Tipo de Comisión': commissionDisplay,
-        'Valor a Pagar': commission,
-        'Estado': reportStatus
-      };
-    });
+    const csvData = commissionRows.map((row) => ({
+      'Asesor': reportAdvisor,
+      'Periodo': `${MONTHS_ES[reportMonth]} ${reportYear}`,
+      'Cliente': row.clientName,
+      'Costo Total Trámites': row.servicesCost,
+      'Tipo de Comisión': row.commissionDisplay,
+      'Valor a Pagar': row.commission,
+      'Estado': reportStatus
+    }));
 
     const csv = Papa.unparse(csvData);
     const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
@@ -500,7 +616,7 @@ export const DocumentsView = () => {
                             <label className="text-sm font-medium text-foreground block">Cliente</label>
                             <Select value={selectedInvoiceClient} onValueChange={setSelectedInvoiceClient}>
                                 <SelectTrigger>
-                                    <SelectValue placeholder="Selecciona o busca un cliente..." />
+                                    <SelectValue placeholder={isLoadingClientsLite ? 'Cargando clientes desde Sheets...' : 'Selecciona o busca un cliente...'} />
                                 </SelectTrigger>
                                 <SelectContent searchable searchPlaceholder="Buscar por nombre o documento...">
                                     {clients.map(client => (
@@ -947,7 +1063,7 @@ export const DocumentsView = () => {
                         <Button
                             className="w-full sm:w-auto"
                             onClick={handleGenerateCommissionReport}
-                            disabled={commissionReportData.length === 0}
+                            disabled={commissionRows.length === 0 || isLoadingCommissions}
                         >
                             <Printer className="mr-2 h-4 w-4" />Imprimir Reporte
                         </Button>
@@ -955,7 +1071,7 @@ export const DocumentsView = () => {
                             className="w-full sm:w-auto"
                             variant="secondary"
                             onClick={handleExportCSV}
-                            disabled={commissionReportData.length === 0}
+                            disabled={commissionRows.length === 0 || isLoadingCommissions}
                         >
                             <DownloadCloud className="mr-2 h-4 w-4" />Exportar a Excel (CSV)
                         </Button>
@@ -968,7 +1084,12 @@ export const DocumentsView = () => {
                                 Podrás ver el desglose por cliente, imprimir el resumen o descargarlo en formato CSV.
                             </p>
                         </div>
-                    ) : commissionReportData.length === 0 ? (
+                    ) : isLoadingCommissions ? (
+                        <div className="rounded-xl border border-dashed border-border/80 bg-muted/20 py-10 px-6 text-center space-y-2">
+                            <Loader2 className="h-6 w-6 animate-spin text-primary mx-auto" />
+                            <p className="text-sm text-muted-foreground">Calculando comisiones en Google Sheets...</p>
+                        </div>
+                    ) : commissionRows.length === 0 ? (
                         <div className="rounded-xl border border-dashed border-border/80 bg-muted/20 py-10 px-6 text-center space-y-1.5">
                             <p className="text-sm font-medium text-foreground">Sin movimientos en este periodo</p>
                             <p className="text-xs text-muted-foreground">
@@ -1003,39 +1124,14 @@ export const DocumentsView = () => {
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {commissionReportData.map(client => {
-                                            const servicesCost = client.contractedServices?.reduce((acc, serviceIdentifier) => {
-                                                return acc + resolveService(serviceIdentifier).price;
-                                            }, 0) || 0;
-
-                                            let commission = 0;
-                                            let commissionDisplay = "N/A";
-
-                                            if (typeof client.advisorCommissionAmount === 'number') {
-                                                commission = client.advisorCommissionAmount;
-                                                if (client.advisorCommissionPercentage) {
-                                                    commissionDisplay = `${client.advisorCommissionPercentage}% (Histórico)`;
-                                                } else {
-                                                    commissionDisplay = "Valor Fijo (Histórico)";
-                                                }
-                                            } else {
-                                                const advisorDetails = advisors.find(a => a.name === client.assignedAdvisor);
-                                                if(advisorDetails){
-                                                    const { commission: calcComm, commissionDisplay: calcDisp } = calculateAdvisorCommission(advisorDetails, client.contractedServices || [], catalogServices);
-                                                    commission = calcComm;
-                                                    commissionDisplay = calcDisp;
-                                                }
-                                            }
-
-                                            return (
-                                                <tr key={client.id} className="border-t border-border/60 hover:bg-muted/20 transition-colors">
-                                                    <td className="p-3 font-medium text-foreground">{client.fullName}</td>
-                                                    <td className="p-3 text-right font-mono tabular-nums">{formatCurrency(servicesCost)}</td>
-                                                    <td className="p-3 text-xs text-muted-foreground">{commissionDisplay}</td>
-                                                    <td className="p-3 text-right font-mono tabular-nums font-semibold text-foreground">{formatCurrency(commission)}</td>
-                                                </tr>
-                                            );
-                                        })}
+                                        {commissionRows.map(row => (
+                                            <tr key={row.clientId} className="border-t border-border/60 hover:bg-muted/20 transition-colors">
+                                                <td className="p-3 font-medium text-foreground">{row.clientName}</td>
+                                                <td className="p-3 text-right font-mono tabular-nums">{formatCurrency(row.servicesCost)}</td>
+                                                <td className="p-3 text-xs text-muted-foreground">{row.commissionDisplay}</td>
+                                                <td className="p-3 text-right font-mono tabular-nums font-semibold text-foreground">{formatCurrency(row.commission)}</td>
+                                            </tr>
+                                        ))}
                                     </tbody>
                                     <tfoot className="border-t border-border bg-muted/40 font-semibold">
                                         <tr>
@@ -1119,9 +1215,16 @@ export const DocumentsView = () => {
                 <DialogFooter className="sm:justify-between gap-2">
                     <Button variant="outline" onClick={() => setIsPreviewModalOpen(false)}>Cerrar</Button>
                     <div className="flex gap-2">
-                        <Button variant="secondary" onClick={handleSaveInvoiceToStore} disabled={isGenerating}>
-                            <DollarSign className="mr-2 h-4 w-4" /> Registrar como Cuenta por Cobrar
-                        </Button>
+                        {canWrite && (
+                            <Button variant="secondary" onClick={handleSaveInvoiceToStore} disabled={isGenerating || isSavingInvoice}>
+                                {isSavingInvoice ? (
+                                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                                ) : (
+                                    <DollarSign className="mr-2 h-4 w-4" />
+                                )}
+                                Registrar como Cuenta por Cobrar
+                            </Button>
+                        )}
                         <Button onClick={handleShare} disabled={!generatedImage || isGenerating}>
                             <Share2 className="mr-2 h-4 w-4" /> Compartir
                         </Button>

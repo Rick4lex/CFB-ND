@@ -6,6 +6,7 @@ import { Badge } from '../ui/Shared';
 
 export const FinancialReportTemplate = React.forwardRef(({
     dateRange,
+    periodLabel,
     totalIncome,
     totalExpense,
     netFlow,
@@ -73,7 +74,9 @@ export const FinancialReportTemplate = React.forwardRef(({
                                     <div className="flex justify-between items-end">
                                         <div className="flex flex-col gap-2">
                                             <h1 className="text-4xl font-bold tracking-tight text-gray-900">Resumen Financiero</h1>
-                                            <p className="text-xl text-gray-500 font-medium">Periodo: {dateRange === 'current_month' ? 'Mes Actual' : dateRange === 'last_month' ? 'Mes Anterior' : dateRange === 'year' ? 'Este Año' : 'Histórico Total'}</p>
+                                            <p className="text-xl text-gray-500 font-medium">
+                                                Periodo: {periodLabel || (dateRange === 'current_month' ? 'Mes Actual' : dateRange === 'last_month' ? 'Mes Anterior' : dateRange === 'year' ? 'Este Año' : 'Histórico Total')}
+                                            </p>
                                         </div>
                                         <div className="text-right">
                                             <p className="text-xs font-bold text-gray-400 uppercase tracking-widest mb-1">Generado en</p>
