@@ -18,6 +18,7 @@ const CotizadorView = lazy(() => import('./views/CotizadorView').then(module => 
 const ThemeView = lazy(() => import('./views/ThemeView').then(module => ({ default: module.ThemeView })));
 const ConfigView = lazy(() => import('./views/ConfigView').then(module => ({ default: module.ConfigView })));
 const FinanceView = lazy(() => import('./views/FinanceView').then(module => ({ default: module.FinanceView })));
+const CodeFakerAppsView = lazy(() => import('./views/CodeFakerAppsView').then(module => ({ default: module.CodeFakerAppsView })));
 
 // --- Components ---
 const LoadingScreen = () => (
@@ -81,6 +82,7 @@ const App = () => {
                             <Route path="theme" element={<ThemeView />} />
                             <Route path="config" element={<ConfigView />} />
                             <Route path="finanzas" element={<FinanceView />} />
+                            <Route path="codefaker" element={<CodeFakerAppsView />} />
                             {/* Default Redirect within app */}
                             <Route path="*" element={<Navigate to="dashboard" replace />} />
                         </Routes>

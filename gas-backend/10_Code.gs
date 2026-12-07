@@ -46,7 +46,14 @@ const ACTION_REGISTRY_ = {
   INVOICE_UPSERT:        { minRole: 'OPERATOR', useLock: true,  handler: handleInvoiceUpsert_ },
   INVOICE_MARK_PAID:     { minRole: 'OPERATOR', useLock: true,  handler: handleInvoiceMarkPaid_ },
 
-  COMMISSIONS_REPORT:    { minRole: 'VIEWER',   useLock: false, handler: handleCommissionsReport_ }
+  COMMISSIONS_REPORT:         { minRole: 'VIEWER',   useLock: false, handler: handleCommissionsReport_ },
+
+  // --- Portafolio Interno Apps CodeFaker (CFBND_MASTER_CONFIG / CodeFakerApps) ---
+  CODEFAKER_APPS_LIST:        { minRole: 'VIEWER',   useLock: false, handler: handleCodeFakerAppsList_ },
+  CODEFAKER_APP_UPSERT:       { minRole: 'OPERATOR', useLock: true,  handler: handleCodeFakerAppUpsert_ },
+  CODEFAKER_APPS_BULK_UPSERT: { minRole: 'ADMIN',    useLock: true,  handler: handleCodeFakerAppsBulkUpsert_ },
+  CODEFAKER_APP_DELETE:       { minRole: 'ADMIN',    useLock: true,  handler: handleCodeFakerAppDelete_ },
+  CODEFAKER_FETCH_OG:         { minRole: 'OPERATOR', useLock: false, handler: handleCodeFakerFetchOg_ }
 };
 
 /**

@@ -4,6 +4,11 @@ import type {
   ClientLite,
   ClientsQueryParams,
   ClientsQueryResponse,
+  CodeFakerAppDeleteResponse,
+  CodeFakerAppsBulkUpsertResponse,
+  CodeFakerAppsListResponse,
+  CodeFakerAppUpsertResponse,
+  CodeFakerFetchOgResponse,
   CommissionsReportResponse,
   FinanceDashboardResponse,
   FinanceQueryParams,
@@ -18,7 +23,7 @@ import type {
   ShardsListResponse,
   TokenCreateResponse,
 } from './types';
-import type { Client, InvoiceRecord, Transaction } from '../types';
+import type { Client, CodeFakerApp, InvoiceRecord, Transaction } from '../types';
 
 const DEFAULT_GAS_API_URL =
   'https://script.google.com/macros/s/AKfycbyJPmNjP-NUA0KwGj6VxZ5ZqOae5HpgmNaoz6BUrYmPi11wj4H7Drrxfu4MZyuPD_iO/exec';
@@ -462,6 +467,44 @@ export const gasClient = {
       'COMMISSIONS_REPORT',
       params as Record<string, unknown>,
       { retryOnNetworkError: true }
+    );
+    return res.data;
+  },
+
+  // --- Portafolio Interno Apps CodeFaker ---
+  async codeFakerAppsList(forceRefresh = false): Promise<CodeFakerAppsListResponse> {
+    const res = await callGasAction<CodeFakerAppsListResponse>(
+      'CODEFAKER_APPS_LIST',
+      { forceRefresh },
+      { retryOnNetworkError: true }
+    );
+    return res.data;
+  },
+
+  async codeFakerAppUpsert(app: Partial<CodeFakerApp>): Promise<CodeFakerAppUpsertResponse> {
+    const res = await callGasAction<CodeFakerAppUpsertResponse>('CODEFAKER_APP_UPSERT', { app });
+    return res.data;
+  },
+
+  async codeFakerAppsBulkUpsert(apps: Partial<CodeFakerApp>[]): Promise<CodeFakerAppsBulkUpsertResponse> {
+    const res = await callGasAction<CodeFakerAppsBulkUpsertResponse>(
+      'CODEFAKER_APPS_BULK_UPSERT',
+      { apps },
+      { timeoutMs: 45000 }
+    );
+    return res.data;
+  },
+
+  async codeFakerAppDelete(id: string): Promise<CodeFakerAppDeleteResponse> {
+    const res = await callGasAction<CodeFakerAppDeleteResponse>('CODEFAKER_APP_DELETE', { id });
+    return res.data;
+  },
+
+  async codeFakerFetchOg(url: string): Promise<CodeFakerFetchOgResponse> {
+    const res = await callGasAction<CodeFakerFetchOgResponse>(
+      'CODEFAKER_FETCH_OG',
+      { url },
+      { timeoutMs: 12000, retryOnNetworkError: false }
     );
     return res.data;
   },

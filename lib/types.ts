@@ -178,3 +178,23 @@ export interface CatalogService {
   isTaxable?: boolean;     // Flag para impuestos futuros
   displayInQuoter?: boolean; // Define si se muestra o se oculta globalmente
 }
+
+// ==========================================
+// Módulo Herramientas (Apps CodeFaker)
+// ==========================================
+
+export interface CodeFakerApp {
+  id: string;
+  url: string;
+  domain: string;
+  ogTitle: string;
+  ogDescription: string;
+  ogImage: string;
+  ogFavicon: string;
+  clientOrProject: string;
+  tags: string[];
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+

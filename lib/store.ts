@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { defaultGlobalConfig } from './constants';
 import { DEFAULT_CATALOG } from './defaultCatalog';
-import type { Client, Advisor, Entity, CatalogService, Transaction, Account, Category, InvoiceRecord } from './types';
+import type { Client, Advisor, Entity, CatalogService, Transaction, Account, Category, InvoiceRecord, CodeFakerApp } from './types';
 import {
   clearApiCache,
   loadClientsLiteCache,
@@ -20,6 +20,7 @@ import {
 import type {
   AuthSession,
   ClientLite,
+  CodeFakerAppsBulkUpsertResponse,
   GlobalConfigPayload,
   MasterCollectionName,
   MastersBundleResponse,
@@ -41,6 +42,7 @@ interface AppState {
   accounts: Account[];
   categories: Category[];
   invoices: InvoiceRecord[];
+  codeFakerApps: CodeFakerApp[];
   isInitialized: boolean;
 
   // --- Estado de sesión y sincronización GAS (NO persistido en localStorage) ---
@@ -48,6 +50,9 @@ interface AppState {
   isAuthenticated: boolean;
   clientsLite: ClientLite[];
   isLoadingClientsLite: boolean;
+  isLoadingCodeFakerApps: boolean;
+  codeFakerLastSyncedAt: string | null;
+  codeFakerSyncError: string | null;
   shards: ShardRecord[];
   autoCreateConfigured: boolean;
   autoCreateYearShard: boolean;
@@ -117,6 +122,13 @@ interface AppState {
   // --- Acciones de Branding ---
   setBrandingElements: (elements: BrandingElement[]) => void;
   updateBrandingElement: (id: string, data: any) => void;
+
+  // --- Acciones de Apps CodeFaker (Persistencia dual: local + Google Sheets) ---
+  syncCodeFakerAppsFromGas: (forceRefresh?: boolean) => Promise<CodeFakerApp[]>;
+  upsertCodeFakerApp: (app: Partial<CodeFakerApp>) => Promise<CodeFakerApp>;
+  deleteCodeFakerApp: (id: string) => Promise<void>;
+  bulkImportCodeFakerApps: (apps: Partial<CodeFakerApp>[]) => Promise<CodeFakerAppsBulkUpsertResponse>;
+  setCodeFakerApps: (apps: CodeFakerApp[]) => void;
 }
 
 const currentYearDefault = new Date().getFullYear();
@@ -182,6 +194,7 @@ export const useAppStore = create<AppState>()(
       accounts: [],
       categories: [],
       invoices: [],
+      codeFakerApps: [],
       isInitialized: false,
 
       // Estado Inicial de Sesión y GAS (en memoria)
@@ -189,6 +202,9 @@ export const useAppStore = create<AppState>()(
       isAuthenticated: false,
       clientsLite: [],
       isLoadingClientsLite: false,
+      isLoadingCodeFakerApps: false,
+      codeFakerLastSyncedAt: null,
+      codeFakerSyncError: null,
       shards: [],
       autoCreateConfigured: false,
       autoCreateYearShard: true,
@@ -460,6 +476,123 @@ export const useAppStore = create<AppState>()(
           cotizadorProfiles: typeof value === 'function' ? value(state.cotizadorProfiles) : value,
         })),
 
+      // ------------------------------------------------------------------
+      // APPS CODEFAKER (Persistencia dual: copia local + pestaña CodeFakerApps)
+      // ------------------------------------------------------------------
+      setCodeFakerApps: (apps) => set({ codeFakerApps: apps }),
+
+      syncCodeFakerAppsFromGas: async (forceRefresh = false) => {
+        if (!get().isAuthenticated) return get().codeFakerApps;
+        set({ isLoadingCodeFakerApps: true, codeFakerSyncError: null });
+        try {
+          const res = await gasClient.codeFakerAppsList(forceRefresh);
+          const apps = Array.isArray(res.apps) ? res.apps : [];
+          set({
+            codeFakerApps: apps,
+            isLoadingCodeFakerApps: false,
+            codeFakerLastSyncedAt: res.syncedAt || new Date().toISOString(),
+            codeFakerSyncError: null,
+          });
+          return apps;
+        } catch (err) {
+          const message =
+            err instanceof Error ? err.message : 'No se pudo sincronizar Apps CodeFaker con Google Sheets.';
+          set({ isLoadingCodeFakerApps: false, codeFakerSyncError: message });
+          throw err;
+        }
+      },
+
+      upsertCodeFakerApp: async (input) => {
+        const previousApps = get().codeFakerApps;
+        const now = new Date().toISOString();
+        const existing = input.id ? previousApps.find((a) => a.id === input.id) : undefined;
+        const optimisticId =
+          input.id ||
+          (typeof crypto !== 'undefined' && crypto.randomUUID
+            ? `cfapp_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
+            : `cfapp_${Date.now().toString(36)}`);
+
+        const optimisticApp: CodeFakerApp = {
+          id: optimisticId,
+          url: input.url || existing?.url || '',
+          domain: input.domain || existing?.domain || '',
+          ogTitle: input.ogTitle || existing?.ogTitle || '',
+          ogDescription: input.ogDescription ?? existing?.ogDescription ?? '',
+          ogImage: input.ogImage ?? existing?.ogImage ?? '',
+          ogFavicon: input.ogFavicon ?? existing?.ogFavicon ?? '',
+          clientOrProject: input.clientOrProject ?? existing?.clientOrProject ?? '',
+          tags: Array.isArray(input.tags) ? input.tags : existing?.tags || [],
+          notes: input.notes ?? existing?.notes ?? '',
+          createdAt: existing?.createdAt || input.createdAt || now,
+          updatedAt: now,
+        };
+
+        // Actualización optimista inmediata en interfaz y respaldo local
+        const nextLocal = existing
+          ? previousApps.map((a) => (a.id === optimisticApp.id ? optimisticApp : a))
+          : [optimisticApp, ...previousApps];
+
+        set({ codeFakerApps: nextLocal, codeFakerSyncError: null });
+
+        if (!get().isAuthenticated) {
+          return optimisticApp;
+        }
+
+        try {
+          const res = await gasClient.codeFakerAppUpsert(optimisticApp);
+          const canonical = res.app || optimisticApp;
+          set((state) => ({
+            codeFakerApps: state.codeFakerApps.map((a) => (a.id === optimisticApp.id ? canonical : a)),
+            codeFakerLastSyncedAt: new Date().toISOString(),
+            codeFakerSyncError: null,
+          }));
+          return canonical;
+        } catch (err) {
+          // Rollback exacto ante fallo de red o permisos
+          const message = err instanceof Error ? err.message : 'Error guardando la aplicación en Google Sheets.';
+          set({ codeFakerApps: previousApps, codeFakerSyncError: message });
+          throw err;
+        }
+      },
+
+      deleteCodeFakerApp: async (id) => {
+        const previousApps = get().codeFakerApps;
+        set({
+          codeFakerApps: previousApps.filter((a) => a.id !== id),
+          codeFakerSyncError: null,
+        });
+
+        if (!get().isAuthenticated) return;
+
+        try {
+          await gasClient.codeFakerAppDelete(id);
+          set({
+            codeFakerLastSyncedAt: new Date().toISOString(),
+            codeFakerSyncError: null,
+          });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Error eliminando la aplicación en Google Sheets.';
+          set({ codeFakerApps: previousApps, codeFakerSyncError: message });
+          throw err;
+        }
+      },
+
+      bulkImportCodeFakerApps: async (apps) => {
+        if (!get().isAuthenticated) {
+          throw new Error('Se requiere una sesión activa para importar a Google Sheets.');
+        }
+        set({ isLoadingCodeFakerApps: true, codeFakerSyncError: null });
+        try {
+          const summary = await gasClient.codeFakerAppsBulkUpsert(apps);
+          await get().syncCodeFakerAppsFromGas(true);
+          return summary;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Error al importar el archivo JSON.';
+          set({ isLoadingCodeFakerApps: false, codeFakerSyncError: message });
+          throw err;
+        }
+      },
+
       initStore: async () => {
         const state = get();
         let needsUpdate = false;
@@ -507,6 +640,7 @@ export const useAppStore = create<AppState>()(
         config: state.config,
         catalogServices: state.catalogServices,
         cotizadorProfiles: state.cotizadorProfiles,
+        codeFakerApps: state.codeFakerApps,
       }),
       onRehydrateStorage: () => (state) => {
         if (state) {

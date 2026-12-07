@@ -1,13 +1,13 @@
 # CFBND Platform — Backend Modular en Google Apps Script (`/gas-backend`)
 
-Arquitectura modular separada en **10 archivos `.gs`** + manifiesto `appsscript.json` para conectar tus hojas de cálculo de Google Drive con la plataforma web.
+Arquitectura modular separada en **11 archivos `.gs`** + manifiesto `appsscript.json` para conectar tus hojas de cálculo de Google Drive con la plataforma web.
 
 ## Estructura de módulos
 
 | Archivo | Responsabilidad |
 |---|---|
-| `appsscript.json` | Manifiesto V8, zona horaria `America/Bogota` y permisos mínimos (`spreadsheets`, `drive`, `scriptapp`). |
-| `01_Config.gs` | IDs de Drive (`MASTER_SPREADSHEET_ID`, `TEMPLATE_FINANCE_ID`, `FINANCE_FOLDER_ID`), overrides manuales de shards y esquemas exactos de todas las pestañas. |
+| `appsscript.json` | Manifiesto V8, zona horaria `America/Bogota` y permisos mínimos (`spreadsheets`, `drive`, `scriptapp`, `script.external_request`). |
+| `01_Config.gs` | IDs de Drive (`MASTER_SPREADSHEET_ID`, `TEMPLATE_FINANCE_ID`, `FINANCE_FOLDER_ID`), overrides manuales de shards y esquemas exactos de todas las pestañas (incluida `CodeFakerApps`). |
 | `02_Utils.gs` | Normalización de búsqueda, sanitización anti-fórmulas de Google Sheets, hash SHA-256 con sal para tokens y cifrado autenticado para credenciales de portales. |
 | `03_Auth.gs` | Verificación de tokens, caché efímera de sesión, control de roles (`ADMIN`, `OPERATOR`, `VIEWER`) y gestión de tokens. |
 | `04_SheetEngine.gs` | Lectura/escritura por lotes (`getValues`/`setValues`), índice `id -> fila` en `CacheService`, eliminación lógica (`deletedAt`) y reemplazo atómico de tablas hijas. |
@@ -17,13 +17,14 @@ Arquitectura modular separada en **10 archivos `.gs`** + manifiesto `appsscript.
 | `08_FinanceService.gs` | Partida doble multi-año, `Monthly_Rollups` para arrastrar saldos (`carryover`), CRUD de transacciones/facturas, pago atómico y reporte de comisiones por asesor y servicio. |
 | `09_SetupAndTriggers.gs` | `setupDatabaseStructure()`, `createInitialAdminToken()`, `cleanCrmLegacyData()` y triggers nocturnos / cambio de año. |
 | `10_Code.gs` | Punto de entrada Web App (`doGet`, `doPost`), mapa de acciones con control de roles y `LockService` en escrituras. |
+| `11_CodeFakerService.gs` | Catálogo interno `CodeFakerApps` (`CODEFAKER_APPS_LIST`, `CODEFAKER_APP_UPSERT`, `CODEFAKER_APPS_BULK_UPSERT`, `CODEFAKER_APP_DELETE`, `CODEFAKER_FETCH_OG`) con caché propia y extractor Open Graph vía `UrlFetchApp` protegido contra SSRF. |
 
 ---
 
 ## Pasos de instalación en Google Apps Script
 
 1. Crea un proyecto nuevo en [script.google.com](https://script.google.com) llamado **`CFBND_API_BACKEND`**.
-2. Crea cada archivo `.gs` (`01_Config` hasta `10_Code`) copiando el contenido correspondiente (o súbelos todos con `clasp push`). En Configuración del proyecto activa *"Mostrar el archivo de manifiesto appsscript.json"* y pega `appsscript.json`.
+2. Crea cada archivo `.gs` (`01_Config` hasta `11_CodeFakerService`) copiando el contenido correspondiente (o súbelos todos con `clasp push`). En Configuración del proyecto activa *"Mostrar el archivo de manifiesto appsscript.json"* y pega `appsscript.json`.
 3. En **`01_Config.gs`** (o en *Configuración del proyecto -> Propiedades del script*), configura los 3 IDs:
    - `MASTER_SPREADSHEET_ID` (ID de `CFBND_MASTER_CONFIG`)
    - `TEMPLATE_FINANCE_ID` (ID de `TEMPLATE_FINANCE`)

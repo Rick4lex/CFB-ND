@@ -4,6 +4,7 @@ import type {
   CatalogService,
   Category,
   Client,
+  CodeFakerApp,
   CotizadorProfile,
   Entity,
   InvoiceRecord,
@@ -251,3 +252,38 @@ export interface GasHealthResponse {
 }
 
 export type GasInvoiceItem = InvoiceRecord;
+
+export interface CodeFakerAppsListResponse {
+  apps: CodeFakerApp[];
+  tags: string[];
+  totalCount: number;
+  syncedAt: string;
+}
+
+export interface CodeFakerAppUpsertResponse {
+  action: string;
+  app: CodeFakerApp;
+}
+
+export interface CodeFakerAppsBulkUpsertResponse {
+  inserted: number;
+  updated: number;
+  skipped: number;
+  totalProcessed: number;
+}
+
+export interface CodeFakerAppDeleteResponse {
+  deleted: boolean;
+  id: string;
+}
+
+export interface CodeFakerFetchOgResponse {
+  url: string;
+  domain: string;
+  ogTitle: string;
+  ogDescription: string;
+  ogImage: string;
+  ogFavicon: string;
+  source: 'gas' | 'microlink' | 'fallback';
+}
+

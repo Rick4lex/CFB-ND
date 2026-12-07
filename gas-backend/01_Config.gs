@@ -31,6 +31,7 @@ const CONFIG = {
 
   // --- Parámetros operativos y de caché ---
   CACHE_TTL_MASTERS: 600,       // 10 minutos
+  CACHE_TTL_CODEFAKER: 300,     // 5 minutos
   CACHE_TTL_CLIENTS_LITE: 300,  // 5 minutos
   CACHE_TTL_ROW_INDEX: 300,     // 5 minutos
   CACHE_TTL_TOKEN: 180,         // 3 minutos
@@ -56,6 +57,7 @@ const TABS = {
   GLOBAL_CONFIG: 'GlobalConfig',
   COTIZADOR_PROFILES: 'CotizadorProfiles',
   BRANDING_META: 'BrandingMeta',
+  CODEFAKER_APPS: 'CodeFakerApps',
 
   // CFBND_CRM_DB
   CLIENTS: 'Clients',
@@ -112,6 +114,11 @@ const SCHEMAS = {
   ],
   BrandingMeta: [
     'id', 'name', 'type', 'dataJson', 'updatedAt', 'deletedAt'
+  ],
+  CodeFakerApps: [
+    'id', 'url', 'domain', 'ogTitle', 'ogDescription', 'ogImage',
+    'ogFavicon', 'clientOrProject', 'tagsJson', 'notes',
+    'createdAt', 'updatedAt', 'deletedAt'
   ],
 
   // --- CRM ---
