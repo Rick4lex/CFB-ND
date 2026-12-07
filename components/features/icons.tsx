@@ -1,14 +1,14 @@
 
-export const FacebookIcon = () => (
-    <img src="https://res.cloudinary.com/dyeppbrfl/image/upload/v1732319894/facebook_w83mhe.png" alt="Facebook" width={60} height={24} className="h-10 w-auto" crossOrigin="anonymous" />
+export const FacebookIcon = ({ className = 'h-10 w-auto' }: { className?: string }) => (
+    <img src="https://res.cloudinary.com/dyeppbrfl/image/upload/v1732319894/facebook_w83mhe.png" alt="Facebook" width={60} height={24} className={className} crossOrigin="anonymous" />
 );
 
-export const MailIcon = () => (
-   <img src="https://res.cloudinary.com/dyeppbrfl/image/upload/v1763148757/MAIL_e3n38i.png" alt="Email" width={60} height={24} className="h-10 w-auto" crossOrigin="anonymous" />
+export const MailIcon = ({ className = 'h-10 w-auto' }: { className?: string }) => (
+   <img src="https://res.cloudinary.com/dyeppbrfl/image/upload/v1763148757/MAIL_e3n38i.png" alt="Email" width={60} height={24} className={className} crossOrigin="anonymous" />
 );
 
-export const PhoneIcon = () => (
-    <img src="https://res.cloudinary.com/dyeppbrfl/image/upload/v1763148757/WA_gi9bnv.png" alt="WhatsApp" width={60} height={24} className="h-10 w-auto" crossOrigin="anonymous" />
+export const PhoneIcon = ({ className = 'h-10 w-auto' }: { className?: string }) => (
+    <img src="https://res.cloudinary.com/dyeppbrfl/image/upload/v1763148757/WA_gi9bnv.png" alt="WhatsApp" width={60} height={24} className={className} crossOrigin="anonymous" />
 );
 
 export const NequiIcon = () => (

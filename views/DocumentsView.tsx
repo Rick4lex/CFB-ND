@@ -7,13 +7,13 @@ import { useAppStore } from '../lib/store';
 import { calculateAdvisorCommission, formatCurrency, parseCurrency } from '../lib/utils';
 import type { Client } from '../lib/types';
 import { PageLayout } from '../components/layout/Layout';
-import { InvoicePreview } from '../components/features/InvoicePreview';
+import { InvoicePreview, hasGroupableInvoiceItems } from '../components/features/InvoicePreview';
 import { InvoiceWhatsAppPanel, type WhatsAppMessageItem } from '../components/features/InvoiceWhatsAppPanel';
 import { GroupInvoiceCsvPanel, type CsvUploadMeta } from '../components/features/GroupInvoiceCsvPanel';
 import type { CsvPayerRole } from '../lib/groupInvoiceCsv';
 import { 
     Button, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
-    Input, Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, Separator
+    Input, Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, Separator, Switch
 } from '../components/ui/Shared';
 import { useToast } from '../hooks/use-toast';
 import { useInvoiceBuilder, type InvoiceItem } from '../hooks/useInvoiceBuilder';
@@ -108,6 +108,7 @@ export const DocumentsView = () => {
 
   // Active Preview logic
   const [activePreviewType, setActivePreviewType] = useState<PreviewTarget>('individual');
+  const [groupSimilarServices, setGroupSimilarServices] = useState<boolean>(true);
 
   useEffect(() => {
       // Check for client ID passed via navigation state
@@ -251,6 +252,23 @@ export const DocumentsView = () => {
       csvGroupTotalAmount,
       resolveService,
   ]);
+
+  const canGroupActivePreview = useMemo(
+      () =>
+          hasGroupableInvoiceItems(
+              activePreviewSummary.items.map((i) => ({ name: i.description, price: i.value }))
+          ),
+      [activePreviewSummary.items]
+  );
+
+  const handleToggleGroupSimilar = (checked: boolean) => {
+      setGroupSimilarServices(checked);
+      if (isPreviewModalOpen) {
+          setCaptureTarget(activePreviewType);
+          setIsGenerating(true);
+          setGeneratedImage(null);
+      }
+  };
 
   // --- Handlers ---
   const handleAddBeneficiaryToGroup = () => {
@@ -1357,14 +1375,27 @@ export const DocumentsView = () => {
                             )}
                         </div>
                     </DialogHeader>
-                    <button
-                        type="button"
-                        onClick={() => setIsPreviewModalOpen(false)}
-                        aria-label="Cerrar previsualización"
-                        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
-                    >
-                        <X className="h-5 w-5" />
-                    </button>
+                    <div className="flex items-center gap-3 shrink-0">
+                        {canGroupActivePreview && (
+                            <label className="inline-flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-xs font-medium text-foreground cursor-pointer select-none">
+                                <Switch
+                                    checked={groupSimilarServices}
+                                    onCheckedChange={handleToggleGroupSimilar}
+                                    disabled={isGenerating}
+                                />
+                                <span className="hidden sm:inline">Agrupar servicios iguales</span>
+                                <span className="sm:hidden">Agrupar</span>
+                            </label>
+                        )}
+                        <button
+                            type="button"
+                            onClick={() => setIsPreviewModalOpen(false)}
+                            aria-label="Cerrar previsualización"
+                            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+                        >
+                            <X className="h-5 w-5" />
+                        </button>
+                    </div>
                 </div>
 
                 {/* Cuerpo en 2 columnas en PC (Documento a la izquierda, WhatsApp a la derecha) */}
@@ -1385,6 +1416,7 @@ export const DocumentsView = () => {
                                                 additionalItems={individualInvoice.items}
                                                 totalAmount={totalInvoiceAmount}
                                                 invoiceDate={new Date(individualInvoiceDate + 'T12:00:00')}
+                                                groupSimilarServices={groupSimilarServices}
                                             />
                                         )}
                                         {captureTarget === 'group' && groupPayerClient && (
@@ -1393,6 +1425,7 @@ export const DocumentsView = () => {
                                                 additionalItems={groupInvoice.items}
                                                 totalAmount={groupTotalAmount}
                                                 invoiceDate={new Date(groupInvoiceDate + 'T12:00:00')}
+                                                groupSimilarServices={groupSimilarServices}
                                             />
                                         )}
                                         {captureTarget === 'group-csv' && ephemeralCsvPayerClient.fullName && (
@@ -1401,6 +1434,7 @@ export const DocumentsView = () => {
                                                 additionalItems={csvGroupInvoice.items}
                                                 totalAmount={csvGroupTotalAmount}
                                                 invoiceDate={new Date(csvInvoiceDate + 'T12:00:00')}
+                                                groupSimilarServices={groupSimilarServices}
                                             />
                                         )}
                                     </div>
