@@ -132,6 +132,7 @@ interface AppState {
 }
 
 const currentYearDefault = new Date().getFullYear();
+let codeFakerMutationSeq = 0;
 
 const applyMastersBundleToState = (
   state: AppState,
@@ -483,10 +484,16 @@ export const useAppStore = create<AppState>()(
 
       syncCodeFakerAppsFromGas: async (forceRefresh = false) => {
         if (!get().isAuthenticated) return get().codeFakerApps;
+        const seqAtStart = codeFakerMutationSeq;
         set({ isLoadingCodeFakerApps: true, codeFakerSyncError: null });
         try {
           const res = await gasClient.codeFakerAppsList(forceRefresh);
           const apps = Array.isArray(res.apps) ? res.apps : [];
+          // Ignorar respuestas de lecturas que quedaron obsoletas por una mutación posterior
+          if (seqAtStart !== codeFakerMutationSeq) {
+            set({ isLoadingCodeFakerApps: false });
+            return get().codeFakerApps;
+          }
           set({
             codeFakerApps: apps,
             isLoadingCodeFakerApps: false,
@@ -503,6 +510,7 @@ export const useAppStore = create<AppState>()(
       },
 
       upsertCodeFakerApp: async (input) => {
+        codeFakerMutationSeq += 1;
         const previousApps = get().codeFakerApps;
         const now = new Date().toISOString();
         const existing = input.id ? previousApps.find((a) => a.id === input.id) : undefined;
@@ -541,11 +549,21 @@ export const useAppStore = create<AppState>()(
         try {
           const res = await gasClient.codeFakerAppUpsert(optimisticApp);
           const canonical = res.app || optimisticApp;
-          set((state) => ({
-            codeFakerApps: state.codeFakerApps.map((a) => (a.id === optimisticApp.id ? canonical : a)),
-            codeFakerLastSyncedAt: new Date().toISOString(),
-            codeFakerSyncError: null,
-          }));
+          set((state) => {
+            const existsInState = state.codeFakerApps.some(
+              (a) => a.id === optimisticApp.id || a.id === canonical.id
+            );
+            const merged = existsInState
+              ? state.codeFakerApps.map((a) =>
+                  a.id === optimisticApp.id || a.id === canonical.id ? canonical : a
+                )
+              : [canonical, ...state.codeFakerApps];
+            return {
+              codeFakerApps: merged,
+              codeFakerLastSyncedAt: new Date().toISOString(),
+              codeFakerSyncError: null,
+            };
+          });
           return canonical;
         } catch (err) {
           // Rollback exacto ante fallo de red o permisos
@@ -556,6 +574,7 @@ export const useAppStore = create<AppState>()(
       },
 
       deleteCodeFakerApp: async (id) => {
+        codeFakerMutationSeq += 1;
         const previousApps = get().codeFakerApps;
         set({
           codeFakerApps: previousApps.filter((a) => a.id !== id),
@@ -581,6 +600,7 @@ export const useAppStore = create<AppState>()(
         if (!get().isAuthenticated) {
           throw new Error('Se requiere una sesión activa para importar a Google Sheets.');
         }
+        codeFakerMutationSeq += 1;
         set({ isLoadingCodeFakerApps: true, codeFakerSyncError: null });
         try {
           const summary = await gasClient.codeFakerAppsBulkUpsert(apps);

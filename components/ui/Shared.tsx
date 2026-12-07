@@ -172,11 +172,22 @@ export const DialogTrigger = ({ children, ...props }: any) => {
 }
 DialogTrigger.displayName = 'DialogTrigger';
 
-export const DialogContent = ({ className, children }: any) => (
-    <div className={`relative z-[1001] grid w-full max-w-lg gap-4 border bg-background p-6 shadow-lg duration-200 sm:rounded-lg md:w-full max-h-[90vh] overflow-y-auto scrollbar-thin ${className}`} onClick={(e) => e.stopPropagation()}>
-        {children}
-    </div>
-);
+export const DialogContent = ({ className = '', children }: any) => {
+    const hasCustomMaxWidth = /\b(?:[a-z]+:)?max-w-/.test(className);
+    const hasCustomDisplay = /\b(?:flex|block|inline-flex)\b/.test(className);
+    const hasCustomPadding = /\bp-\d/.test(className);
+    const hasCustomGap = /\bgap-\d/.test(className);
+    const hasCustomOverflow = /\boverflow-/.test(className);
+
+    return (
+        <div
+            className={`relative z-[1001] w-full ${hasCustomDisplay ? '' : 'grid'} ${hasCustomMaxWidth ? '' : 'max-w-lg'} ${hasCustomGap ? '' : 'gap-4'} border bg-background ${hasCustomPadding ? '' : 'p-6'} shadow-lg duration-200 sm:rounded-lg max-h-[92vh] ${hasCustomOverflow ? '' : 'overflow-y-auto'} scrollbar-thin ${className}`}
+            onClick={(e) => e.stopPropagation()}
+        >
+            {children}
+        </div>
+    );
+};
 DialogContent.displayName = 'DialogContent';
 
 export const DialogHeader = ({ className, ...props }: any) => (

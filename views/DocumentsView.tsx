@@ -1,13 +1,14 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import * as htmlToImage from 'html-to-image';
 import { useLocation } from 'react-router-dom';
-import { Loader2, Eye, Printer, Download, FileText, DollarSign, Share2, Users, UserPlus, Trash2, Plus, DownloadCloud, Database, FileSpreadsheet } from 'lucide-react';
+import { Loader2, Eye, Printer, Download, FileText, DollarSign, Share2, Users, UserPlus, Trash2, Plus, DownloadCloud, Database, FileSpreadsheet, X } from 'lucide-react';
 import Papa from 'papaparse';
 import { useAppStore } from '../lib/store';
 import { calculateAdvisorCommission, formatCurrency, parseCurrency } from '../lib/utils';
 import type { Client } from '../lib/types';
 import { PageLayout } from '../components/layout/Layout';
 import { InvoicePreview } from '../components/features/InvoicePreview';
+import { InvoiceWhatsAppPanel, type WhatsAppMessageItem } from '../components/features/InvoiceWhatsAppPanel';
 import { GroupInvoiceCsvPanel, type CsvUploadMeta } from '../components/features/GroupInvoiceCsvPanel';
 import type { CsvPayerRole } from '../lib/groupInvoiceCsv';
 import { 
@@ -188,6 +189,68 @@ export const DocumentsView = () => {
       entryDate: csvInvoiceDate,
       contractedServices: [],
   }), [csvPayerName, csvInvoiceDate]);
+
+  // Datos consolidados de la previsualización activa (para cabecera del modal y mensaje WhatsApp)
+  const activePreviewSummary = useMemo<{
+      payerName: string;
+      payerPhone: string;
+      totalAmount: number;
+      items: WhatsAppMessageItem[];
+  }>(() => {
+      if (activePreviewType === 'individual') {
+          const baseItems: WhatsAppMessageItem[] = (clientForInvoice?.contractedServices || []).map((id) => {
+              const s = resolveService(id);
+              return { description: s.name, value: s.price };
+          });
+          const extraItems: WhatsAppMessageItem[] = individualInvoice.items.map((i) => ({
+              description: i.description,
+              value: i.value,
+          }));
+          return {
+              payerName: clientForInvoice?.fullName || '',
+              payerPhone: clientForInvoice?.whatsapp || clientForInvoice?.phone || '',
+              totalAmount: totalInvoiceAmount,
+              items: [...baseItems, ...extraItems],
+          };
+      }
+      if (activePreviewType === 'group') {
+          const baseItems: WhatsAppMessageItem[] = (groupPayerClient?.contractedServices || []).map((id) => {
+              const s = resolveService(id);
+              return { description: `${groupPayerClient?.fullName || 'Titular'} - ${s.name}`, value: s.price };
+          });
+          const extraItems: WhatsAppMessageItem[] = groupInvoice.items.map((i) => ({
+              description: i.description,
+              value: i.value,
+          }));
+          return {
+              payerName: groupPayerClient?.fullName || '',
+              payerPhone: groupPayerClient?.whatsapp || groupPayerClient?.phone || '',
+              totalAmount: groupTotalAmount,
+              items: [...baseItems, ...extraItems],
+          };
+      }
+      return {
+          payerName: ephemeralCsvPayerClient.fullName,
+          payerPhone: '',
+          totalAmount: csvGroupTotalAmount,
+          items: csvGroupInvoice.items.map((i) => ({
+              description: i.description,
+              value: i.value,
+          })),
+      };
+  }, [
+      activePreviewType,
+      clientForInvoice,
+      individualInvoice.items,
+      totalInvoiceAmount,
+      groupPayerClient,
+      groupInvoice.items,
+      groupTotalAmount,
+      ephemeralCsvPayerClient.fullName,
+      csvGroupInvoice.items,
+      csvGroupTotalAmount,
+      resolveService,
+  ]);
 
   // --- Handlers ---
   const handleAddBeneficiaryToGroup = () => {
@@ -1271,64 +1334,111 @@ export const DocumentsView = () => {
                 setIsGenerating(false);
             }
         }}>
-            <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
-                <DialogHeader>
-                    <DialogTitle>Previsualización de Cuenta de Cobro</DialogTitle>
-                </DialogHeader>
-                <div className="p-4 flex justify-center items-center bg-gray-100 rounded-md my-4 relative overflow-hidden">
-                    {isGenerating ? (
-                        <div className="flex flex-col items-center justify-center py-12">
-                            <Loader2 className="h-12 w-12 animate-spin text-primary mb-4" />
-                            <p className="text-sm text-muted-foreground animate-pulse">Renderizando documento de alta calidad...</p>
-                            
-                            {/* Hidden container for capture, but in the DOM and visible to html-to-image */}
-                            <div className="absolute top-0 left-0 opacity-0 pointer-events-none" style={{ zIndex: -1 }}>
-                                <div ref={captureRef} style={{ width: '816px' }}>
-                                    {captureTarget === 'individual' && clientForInvoice && (
-                                        <InvoicePreview
-                                            client={clientForInvoice}
-                                            additionalItems={individualInvoice.items}
-                                            totalAmount={totalInvoiceAmount}
-                                            invoiceDate={new Date(individualInvoiceDate + 'T12:00:00')}
-                                        />
-                                    )}
-                                    {captureTarget === 'group' && groupPayerClient && (
-                                        <InvoicePreview
-                                            client={groupPayerClient}
-                                            additionalItems={groupInvoice.items}
-                                            totalAmount={groupTotalAmount}
-                                            invoiceDate={new Date(groupInvoiceDate + 'T12:00:00')}
-                                        />
-                                    )}
-                                    {captureTarget === 'group-csv' && ephemeralCsvPayerClient.fullName && (
-                                        <InvoicePreview
-                                            client={ephemeralCsvPayerClient}
-                                            additionalItems={csvGroupInvoice.items}
-                                            totalAmount={csvGroupTotalAmount}
-                                            invoiceDate={new Date(csvInvoiceDate + 'T12:00:00')}
-                                        />
-                                    )}
+            <DialogContent className="max-w-6xl w-[96vw] p-0 gap-0 overflow-hidden flex flex-col max-h-[92vh]">
+                {/* Header fijo */}
+                <div className="flex items-center justify-between gap-4 border-b border-border px-5 sm:px-6 py-4 bg-card shrink-0">
+                    <DialogHeader className="text-left space-y-0.5">
+                        <DialogTitle className="font-belanosima text-xl sm:text-2xl tracking-tight">
+                            Previsualización de Cuenta de Cobro
+                        </DialogTitle>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                            {activePreviewSummary.payerName && (
+                                <span className="font-medium text-foreground/90">
+                                    Deudor: {activePreviewSummary.payerName}
+                                </span>
+                            )}
+                            <span className="font-mono font-semibold text-primary tabular-nums">
+                                Total: {formatCurrency(activePreviewSummary.totalAmount)}
+                            </span>
+                            {activePreviewType === 'group-csv' && (
+                                <span className="rounded bg-muted px-1.5 py-0.5 text-[11px]">
+                                    Modo CSV independiente
+                                </span>
+                            )}
+                        </div>
+                    </DialogHeader>
+                    <button
+                        type="button"
+                        onClick={() => setIsPreviewModalOpen(false)}
+                        aria-label="Cerrar previsualización"
+                        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+                    >
+                        <X className="h-5 w-5" />
+                    </button>
+                </div>
+
+                {/* Cuerpo en 2 columnas en PC (Documento a la izquierda, WhatsApp a la derecha) */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden">
+                    {/* Columna izquierda: Vista previa de imagen */}
+                    <div className="lg:col-span-8 bg-muted/40 p-4 sm:p-6 flex justify-center items-start relative overflow-x-hidden lg:overflow-y-auto scrollbar-thin">
+                        {isGenerating ? (
+                            <div className="flex flex-col items-center justify-center py-20 w-full">
+                                <Loader2 className="h-12 w-12 animate-spin text-primary mb-4" />
+                                <p className="text-sm text-muted-foreground animate-pulse">Renderizando documento de alta calidad...</p>
+                                
+                                {/* Hidden container for capture, visible to html-to-image */}
+                                <div className="absolute top-0 left-0 opacity-0 pointer-events-none" style={{ zIndex: -1 }}>
+                                    <div ref={captureRef} style={{ width: '816px' }}>
+                                        {captureTarget === 'individual' && clientForInvoice && (
+                                            <InvoicePreview
+                                                client={clientForInvoice}
+                                                additionalItems={individualInvoice.items}
+                                                totalAmount={totalInvoiceAmount}
+                                                invoiceDate={new Date(individualInvoiceDate + 'T12:00:00')}
+                                            />
+                                        )}
+                                        {captureTarget === 'group' && groupPayerClient && (
+                                            <InvoicePreview
+                                                client={groupPayerClient}
+                                                additionalItems={groupInvoice.items}
+                                                totalAmount={groupTotalAmount}
+                                                invoiceDate={new Date(groupInvoiceDate + 'T12:00:00')}
+                                            />
+                                        )}
+                                        {captureTarget === 'group-csv' && ephemeralCsvPayerClient.fullName && (
+                                            <InvoicePreview
+                                                client={ephemeralCsvPayerClient}
+                                                additionalItems={csvGroupInvoice.items}
+                                                totalAmount={csvGroupTotalAmount}
+                                                invoiceDate={new Date(csvInvoiceDate + 'T12:00:00')}
+                                            />
+                                        )}
+                                    </div>
                                 </div>
                             </div>
-                        </div>
-                    ) : generatedImage ? (
-                        <img src={generatedImage} alt="Cuenta de Cobro" className="w-full h-auto shadow-lg"/>
-                    ) : (
-                        <div className="h-96 flex items-center justify-center">
-                            <p className="text-muted-foreground">No se pudo generar la imagen.</p>
-                        </div>
-                    )}
-                </div>
-                <DialogFooter className="sm:justify-between items-center gap-2">
-                    <div className="flex items-center gap-3">
-                        <Button variant="outline" onClick={() => setIsPreviewModalOpen(false)}>Cerrar</Button>
-                        {activePreviewType === 'group-csv' && (
-                            <span className="text-xs text-muted-foreground">
-                                Modo CSV independiente (no afecta Google Sheets)
-                            </span>
+                        ) : generatedImage ? (
+                            <img
+                                src={generatedImage}
+                                alt="Cuenta de Cobro"
+                                className="w-full max-w-[760px] h-auto rounded-lg shadow-xl ring-1 ring-black/10 bg-white"
+                            />
+                        ) : (
+                            <div className="h-80 flex items-center justify-center">
+                                <p className="text-muted-foreground">No se pudo generar la imagen.</p>
+                            </div>
                         )}
                     </div>
-                    <div className="flex gap-2">
+
+                    {/* Columna derecha: Sección de mensaje estilo WhatsApp para copiar y pegar */}
+                    <aside className="lg:col-span-4 border-t lg:border-t-0 lg:border-l border-border bg-card p-5 lg:overflow-y-auto scrollbar-thin">
+                        <InvoiceWhatsAppPanel
+                            totalAmount={activePreviewSummary.totalAmount}
+                            payerName={activePreviewSummary.payerName}
+                            payerPhone={activePreviewSummary.payerPhone}
+                            items={activePreviewSummary.items}
+                            resetKey={`${activePreviewType}-${activePreviewSummary.payerName}-${activePreviewSummary.totalAmount}-${isPreviewModalOpen}`}
+                        />
+                    </aside>
+                </div>
+
+                {/* Footer fijo con acciones del documento */}
+                <DialogFooter className="border-t border-border bg-card/95 px-5 sm:px-6 py-3.5 sm:justify-between items-center gap-3 shrink-0">
+                    <div className="flex items-center gap-3 w-full sm:w-auto">
+                        <Button variant="outline" onClick={() => setIsPreviewModalOpen(false)} className="w-full sm:w-auto">
+                            Cerrar
+                        </Button>
+                    </div>
+                    <div className="flex flex-wrap justify-end gap-2 w-full sm:w-auto">
                         {canWrite && activePreviewType !== 'group-csv' && (
                             <Button variant="secondary" onClick={handleSaveInvoiceToStore} disabled={isGenerating || isSavingInvoice}>
                                 {isSavingInvoice ? (
@@ -1339,11 +1449,11 @@ export const DocumentsView = () => {
                                 Registrar como Cuenta por Cobrar
                             </Button>
                         )}
-                        <Button onClick={handleShare} disabled={!generatedImage || isGenerating}>
+                        <Button variant="outline" onClick={handleShare} disabled={!generatedImage || isGenerating}>
                             <Share2 className="mr-2 h-4 w-4" /> Compartir
                         </Button>
                         <Button onClick={handleDownload} disabled={!generatedImage || isGenerating}>
-                            <Download className="mr-2 h-4 w-4" /> Descargar
+                            <Download className="mr-2 h-4 w-4" /> Descargar PNG
                         </Button>
                     </div>
                 </DialogFooter>

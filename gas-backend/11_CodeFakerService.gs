@@ -7,23 +7,37 @@
  * en la pestaña dedicada `CodeFakerApps` dentro de `CFBND_MASTER_CONFIG`.
  *
  * Características:
- * - Caché dedicada independiente de MASTERS_GET (`cfbnd_codefaker_apps_v1`).
- * - Operaciones por lotes y borrado lógico sobre `04_SheetEngine.gs`.
+ * - Caché dedicada versionada independiente de MASTERS_GET (`cfbnd_codefaker_apps_v1`),
+ *   inmune a race conditions entre lecturas concurrentes y escrituras.
+ * - Validación y auto-reparación de encabezados (`A1:M1`) antes de leer/escribir.
+ * - Operaciones por lotes y borrado lógico sobre `04_SheetEngine.gs` con flush explícito.
  * - Extractor Open Graph en servidor vía `UrlFetchApp` con protección SSRF
  *   (solo http/https, bloqueo de localhost/IPs privadas/metadatos y validación
  *   de redirecciones, leyendo únicamente el bloque <head>).
  */
 
 const CODEFAKER_APPS_CACHE_KEY_ = 'cfbnd_codefaker_apps_v1';
+const CODEFAKER_CACHE_VER_KEY_ = 'cfbnd_codefaker_apps_ver_v1';
 const CODEFAKER_MAX_HEAD_BYTES_ = 90000;
 const CODEFAKER_MAX_REDIRECTS_ = 3;
 const CODEFAKER_MAX_BULK_ITEMS_ = 500;
 
 /**
- * Invalida la caché del catálogo de Apps CodeFaker.
+ * Lee la versión actual de caché para evitar que una lectura rezagada
+ * sobrescriba la caché con datos obsoletos tras una escritura.
+ */
+function getCodeFakerCacheVersion_() {
+  const cache = CacheService.getScriptCache();
+  return cache.get(CODEFAKER_CACHE_VER_KEY_) || '0';
+}
+
+/**
+ * Invalida la caché del catálogo de Apps CodeFaker y avanza la versión.
  */
 function invalidateCodeFakerAppsCache_() {
-  CacheService.getScriptCache().remove(CODEFAKER_APPS_CACHE_KEY_);
+  const cache = CacheService.getScriptCache();
+  cache.remove(CODEFAKER_APPS_CACHE_KEY_);
+  cache.put(CODEFAKER_CACHE_VER_KEY_, String(Date.now()) + '_' + Utilities.getUuid().slice(0, 6), 21600);
 }
 
 /**
@@ -31,8 +45,70 @@ function invalidateCodeFakerAppsCache_() {
  */
 function codeFakerAsIso_(val) {
   if (val === null || val === undefined || val === '') return '';
-  if (val instanceof Date) return val.toISOString();
+  if (val instanceof Date || Object.prototype.toString.call(val) === '[object Date]') {
+    return isNaN(val.getTime()) ? '' : val.toISOString();
+  }
   return String(val).trim();
+}
+
+/**
+ * Garantiza que la pestaña `CodeFakerApps` exista y tenga exactamente las 13
+ * columnas esperadas en la fila 1 (repara mayúsculas/minúsculas o columnas faltantes).
+ */
+function ensureCodeFakerSheetSchema_(masterSs) {
+  const expected = SCHEMAS[TABS.CODEFAKER_APPS];
+  const sheet = ensureSheetWithHeaders_(masterSs, TABS.CODEFAKER_APPS, expected);
+  const lastCol = Math.max(sheet.getLastColumn(), expected.length);
+  const rawHeaders = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  const currentHeaders = rawHeaders.map(function (h) { return asString_(h); });
+
+  const expectedByLower = {};
+  expected.forEach(function (col) {
+    expectedByLower[col.toLowerCase()] = col;
+  });
+
+  let headersChanged = false;
+  const normalizedHeaders = currentHeaders.slice();
+
+  // Normalizar mayúsculas/minúsculas de encabezados existentes conocidos
+  for (let i = 0; i < normalizedHeaders.length; i++) {
+    const lower = normalizedHeaders[i].toLowerCase();
+    if (lower && expectedByLower[lower] && normalizedHeaders[i] !== expectedByLower[lower]) {
+      normalizedHeaders[i] = expectedByLower[lower];
+      headersChanged = true;
+    }
+  }
+
+  // Si la fila 1 quedó completamente vacía (ej. celdas con formato pero sin texto), restaurar esquema
+  const nonEmptyCount = normalizedHeaders.filter(function (h) { return h.length > 0; }).length;
+  if (nonEmptyCount === 0) {
+    sheet.getRange(1, 1, 1, expected.length).setValues([expected]);
+    sheet.setFrozenRows(1);
+    invalidateRowIndexCache_(masterSs, TABS.CODEFAKER_APPS, 'id');
+    return sheet;
+  }
+
+  // Agregar al final cualquier columna del esquema que faltara en la pestaña
+  expected.forEach(function (col) {
+    if (normalizedHeaders.indexOf(col) === -1) {
+      // Buscar primer hueco vacío dentro de las columnas actuales o añadir al final
+      const emptySlot = normalizedHeaders.indexOf('');
+      if (emptySlot !== -1) {
+        normalizedHeaders[emptySlot] = col;
+      } else {
+        normalizedHeaders.push(col);
+      }
+      headersChanged = true;
+    }
+  });
+
+  if (headersChanged) {
+    sheet.getRange(1, 1, 1, normalizedHeaders.length).setValues([normalizedHeaders]);
+    sheet.setFrozenRows(1);
+    invalidateRowIndexCache_(masterSs, TABS.CODEFAKER_APPS, 'id');
+  }
+
+  return sheet;
 }
 
 /**
@@ -63,6 +139,7 @@ function isPrivateOrReservedIpv4_(hostname) {
 
 /**
  * Valida estrictamente que una URL sea pública http(s) y segura frente a SSRF.
+ * Soporta rutas, query strings y fragmentos hash (#/...).
  */
 function parseAndValidatePublicUrl_(rawUrl) {
   const cleaned = asString_(rawUrl);
@@ -73,7 +150,7 @@ function parseAndValidatePublicUrl_(rawUrl) {
     throw createApiError_('VALIDATION_ERROR', 'La URL contiene caracteres o longitud inválidos.');
   }
 
-  const match = /^(https?):\/\/([^\/?#]+)([^#]*)$/i.exec(cleaned);
+  const match = /^(https?):\/\/([^\/?#]+)(.*)$/i.exec(cleaned);
   if (!match) {
     throw createApiError_('VALIDATION_ERROR', 'Solo se permiten URLs válidas con protocolo http:// o https://.');
   }
@@ -246,15 +323,26 @@ function serializeCodeFakerApp_(input, existingRow) {
  * Deserializa una fila de `CodeFakerApps` al objeto esperado por el frontend.
  */
 function deserializeCodeFakerApp_(row) {
-  const tags = normalizeCodeFakerTags_(row.tagsJson);
+  const rawUrl = asString_(row.url);
+  let domain = asString_(row.domain);
+  if (!domain && rawUrl) {
+    try {
+      domain = parseAndValidatePublicUrl_(rawUrl).domain;
+    } catch (_err) {
+      domain = '';
+    }
+  }
+  const tags = normalizeCodeFakerTags_(row.tagsJson !== undefined ? row.tagsJson : row.tags);
+  const id = asString_(row.id) || (row._rowNumber ? 'cfapp_row_' + row._rowNumber : '');
+
   return {
-    id: asString_(row.id),
-    url: asString_(row.url),
-    domain: asString_(row.domain),
-    ogTitle: asString_(row.ogTitle),
+    id: id,
+    url: rawUrl,
+    domain: domain,
+    ogTitle: asString_(row.ogTitle) || domain,
     ogDescription: asString_(row.ogDescription),
     ogImage: asString_(row.ogImage),
-    ogFavicon: asString_(row.ogFavicon),
+    ogFavicon: asString_(row.ogFavicon) || (domain ? buildCodeFakerFavicon_(domain) : ''),
     clientOrProject: asString_(row.clientOrProject),
     tags: tags,
     notes: asString_(row.notes),
@@ -281,9 +369,10 @@ function handleCodeFakerAppsList_(payload) {
     }
   }
 
+  const versionBeforeRead = getCodeFakerCacheVersion_();
   const masterSs = getMasterSpreadsheet_();
-  ensureSheetWithHeaders_(masterSs, TABS.CODEFAKER_APPS);
-  const rows = readAllObjects_(masterSs, TABS.CODEFAKER_APPS);
+  ensureCodeFakerSheetSchema_(masterSs);
+  const rows = readAllObjects_(masterSs, TABS.CODEFAKER_APPS, { attachRowNumber: true });
 
   const apps = rows
     .map(deserializeCodeFakerApp_)
@@ -315,8 +404,9 @@ function handleCodeFakerAppsList_(payload) {
     syncedAt: nowIso_()
   };
 
+  // Solo guardar en caché si no ocurrió ninguna escritura concurrente mientras leíamos
   const serialized = JSON.stringify(response);
-  if (serialized.length < 90000) {
+  if (serialized.length < 90000 && getCodeFakerCacheVersion_() === versionBeforeRead) {
     cache.put(CODEFAKER_APPS_CACHE_KEY_, serialized, CONFIG.CACHE_TTL_CODEFAKER);
   }
   return response;
@@ -333,7 +423,7 @@ function handleCodeFakerAppUpsert_(payload) {
   }
 
   const masterSs = getMasterSpreadsheet_();
-  ensureSheetWithHeaders_(masterSs, TABS.CODEFAKER_APPS);
+  ensureCodeFakerSheetSchema_(masterSs);
 
   let existingRow = null;
   const targetId = asString_(input.id);
@@ -349,6 +439,7 @@ function handleCodeFakerAppUpsert_(payload) {
 
   const record = serializeCodeFakerApp_(input, existingRow);
   const res = upsertObjectRow_(masterSs, TABS.CODEFAKER_APPS, 'id', record);
+  SpreadsheetApp.flush();
   invalidateCodeFakerAppsCache_();
 
   return {
@@ -371,7 +462,7 @@ function handleCodeFakerAppsBulkUpsert_(payload) {
   }
 
   const masterSs = getMasterSpreadsheet_();
-  ensureSheetWithHeaders_(masterSs, TABS.CODEFAKER_APPS);
+  ensureCodeFakerSheetSchema_(masterSs);
 
   const existingById = {};
   const existingRows = readAllObjects_(masterSs, TABS.CODEFAKER_APPS, { includeDeleted: true });
@@ -402,6 +493,7 @@ function handleCodeFakerAppsBulkUpsert_(payload) {
   }
 
   const summary = bulkUpsertObjectRows_(masterSs, TABS.CODEFAKER_APPS, 'id', validRecords);
+  SpreadsheetApp.flush();
   invalidateCodeFakerAppsCache_();
 
   return {
@@ -423,7 +515,9 @@ function handleCodeFakerAppDelete_(payload) {
   }
 
   const masterSs = getMasterSpreadsheet_();
+  ensureCodeFakerSheetSchema_(masterSs);
   const deleted = softDeleteByKey_(masterSs, TABS.CODEFAKER_APPS, 'id', id);
+  SpreadsheetApp.flush();
   invalidateCodeFakerAppsCache_();
 
   return {
@@ -531,11 +625,13 @@ function extractOpenGraphFromHtml_(html, urlInfo) {
  */
 function handleCodeFakerFetchOg_(payload) {
   let currentUrlInfo = parseAndValidatePublicUrl_(payload && payload.url);
+  // Quitar fragmento hash únicamente para la petición HTTP (los navegadores tampoco lo envían)
+  let fetchUrl = currentUrlInfo.url.split('#')[0];
   let response = null;
 
   for (let hop = 0; hop <= CODEFAKER_MAX_REDIRECTS_; hop++) {
     try {
-      response = UrlFetchApp.fetch(currentUrlInfo.url, {
+      response = UrlFetchApp.fetch(fetchUrl, {
         method: 'get',
         followRedirects: false,
         muteHttpExceptions: true,
@@ -560,6 +656,7 @@ function handleCodeFakerFetchOg_(payload) {
         throw createApiError_('VALIDATION_ERROR', 'La redirección apunta a un destino no permitido.');
       }
       currentUrlInfo = parseAndValidatePublicUrl_(nextUrl);
+      fetchUrl = currentUrlInfo.url.split('#')[0];
       continue;
     }
     break;
@@ -590,4 +687,63 @@ function handleCodeFakerFetchOg_(payload) {
 
   const html = response.getContentText('UTF-8');
   return extractOpenGraphFromHtml_(html, currentUrlInfo);
+}
+
+/**
+ * Utilidad ejecutable directamente desde el editor de Google Apps Script ("Ejecutar")
+ * para diagnosticar `CodeFakerApps`: valida encabezados, muestra registros actuales
+ * (activos y eliminados) y ejecuta una prueba completa de escritura/lectura sin dejar basura.
+ */
+function testCodeFakerService() {
+  const masterSs = getMasterSpreadsheet_();
+  const sheet = ensureCodeFakerSheetSchema_(masterSs);
+  const headers = getSheetHeaders_(sheet, TABS.CODEFAKER_APPS);
+  const rawAll = readAllObjects_(masterSs, TABS.CODEFAKER_APPS, { includeDeleted: true, attachRowNumber: true });
+  const activeBefore = handleCodeFakerAppsList_({ forceRefresh: true });
+
+  Logger.log('=== DIAGNÓSTICO 11_CodeFakerService ===');
+  Logger.log('Pestaña: ' + sheet.getName() + ' | Filas totales (incl. encabezado): ' + sheet.getLastRow());
+  Logger.log('Encabezados (' + headers.length + '): ' + headers.join(', '));
+  Logger.log('Registros totales en hoja (incl. deletedAt): ' + rawAll.length);
+  Logger.log('Registros activos devueltos por CODEFAKER_APPS_LIST: ' + activeBefore.totalCount);
+
+  rawAll.forEach(function (r) {
+    Logger.log(
+      ' - Fila ' + r._rowNumber +
+      ' | id=' + asString_(r.id) +
+      ' | url=' + asString_(r.url) +
+      ' | deletedAt=' + asString_(r.deletedAt)
+    );
+  });
+
+  // Prueba de ciclo completo en fila temporal y limpieza inmediata
+  const probeId = 'cfapp_diag_' + Date.now();
+  const upsertRes = handleCodeFakerAppUpsert_({
+    app: {
+      id: probeId,
+      url: 'https://example.com/#/diagnostico',
+      ogTitle: 'Diagnóstico CodeFaker',
+      tags: ['Test']
+    }
+  });
+  const listAfterInsert = handleCodeFakerAppsList_({});
+  const foundInList = listAfterInsert.apps.some(function (a) { return a.id === probeId; });
+
+  // Eliminar físicamente únicamente la fila temporal del diagnóstico
+  const idxMap = getRowIndexMap_(masterSs, TABS.CODEFAKER_APPS, 'id');
+  const probeRow = idxMap[probeId];
+  if (probeRow && probeRow > 1) {
+    sheet.deleteRow(probeRow);
+    SpreadsheetApp.flush();
+    invalidateRowIndexCache_(masterSs, TABS.CODEFAKER_APPS, 'id');
+    invalidateCodeFakerAppsCache_();
+  }
+
+  Logger.log('Prueba Upsert -> ' + upsertRes.action + ' | Visible inmediatamente en LIST -> ' + foundInList);
+  return {
+    headers: headers,
+    totalRowsInSheet: rawAll.length,
+    activeCount: activeBefore.totalCount,
+    probeRoundTripOk: foundInList
+  };
 }
