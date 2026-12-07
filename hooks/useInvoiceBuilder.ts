@@ -27,6 +27,12 @@ export function useInvoiceBuilder() {
     setItems(prev => prev.filter(item => item.id !== id));
   };
 
+  const updateItem = (id: number, updates: Partial<Pick<InvoiceItem, 'description' | 'value'>>) => {
+    setItems(prev =>
+      prev.map(item => (item.id === id ? { ...item, ...updates } : item))
+    );
+  };
+
   const clearItems = () => {
     setItems([]);
   };
@@ -35,13 +41,19 @@ export function useInvoiceBuilder() {
     setItems(prev => [...prev, ...newItems]);
   };
 
+  const replaceItems = (nextItems: InvoiceItem[]) => {
+    setItems(nextItems);
+  };
+
   return {
     items,
     newItem,
     setNewItem,
     addItem,
     removeItem,
+    updateItem,
     clearItems,
-    addItemsBulk
+    addItemsBulk,
+    replaceItems,
   };
 }

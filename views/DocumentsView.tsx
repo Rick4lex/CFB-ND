@@ -1,13 +1,15 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import * as htmlToImage from 'html-to-image';
 import { useLocation } from 'react-router-dom';
-import { Loader2, Eye, Printer, Download, FileText, DollarSign, Share2, Users, UserPlus, Trash2, Plus, DownloadCloud } from 'lucide-react';
+import { Loader2, Eye, Printer, Download, FileText, DollarSign, Share2, Users, UserPlus, Trash2, Plus, DownloadCloud, Database, FileSpreadsheet } from 'lucide-react';
 import Papa from 'papaparse';
 import { useAppStore } from '../lib/store';
 import { calculateAdvisorCommission, formatCurrency, parseCurrency } from '../lib/utils';
 import type { Client } from '../lib/types';
 import { PageLayout } from '../components/layout/Layout';
 import { InvoicePreview } from '../components/features/InvoicePreview';
+import { GroupInvoiceCsvPanel, type CsvUploadMeta } from '../components/features/GroupInvoiceCsvPanel';
+import type { CsvPayerRole } from '../lib/groupInvoiceCsv';
 import { 
     Button, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
     Input, Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, Separator
@@ -18,6 +20,7 @@ import { gasClient } from '../lib/api/gasClient';
 import type { CommissionsReportResponse } from '../lib/api/types';
 
 type DocumentTab = 'individual' | 'group' | 'commission';
+type PreviewTarget = 'individual' | 'group' | 'group-csv';
 
 const DOCUMENT_TABS: { id: DocumentTab; label: string; icon: typeof FileText }[] = [
     { id: 'individual', label: 'Cuenta Individual', icon: FileText },
@@ -70,11 +73,19 @@ export const DocumentsView = () => {
   const [individualInvoiceDate, setIndividualInvoiceDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const individualInvoice = useInvoiceBuilder();
 
-  // Group Invoice State
+  // Group Invoice State (DB mode)
+  const [groupSourceMode, setGroupSourceMode] = useState<'db' | 'csv'>('db');
   const [groupPayerId, setGroupPayerId] = useState<string>('');
   const [groupBeneficiaryId, setGroupBeneficiaryId] = useState<string>('');
   const [groupInvoiceDate, setGroupInvoiceDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const groupInvoice = useInvoiceBuilder();
+
+  // Group Invoice State (Independent CSV mode — 100% isolated from Google Sheets / Store)
+  const [csvPayerName, setCsvPayerName] = useState<string>('');
+  const [csvPayerRole, setCsvPayerRole] = useState<CsvPayerRole>('Asesor');
+  const [csvInvoiceDate, setCsvInvoiceDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [csvFileMeta, setCsvFileMeta] = useState<CsvUploadMeta | null>(null);
+  const csvGroupInvoice = useInvoiceBuilder();
 
   // Commission report state
   const [reportAdvisor, setReportAdvisor] = useState('');
@@ -89,13 +100,13 @@ export const DocumentsView = () => {
   const [isSavingInvoice, setIsSavingInvoice] = useState(false);
   const [generatedImage, setGeneratedImage] = useState<string | null>(null);
   const [isPreviewModalOpen, setIsPreviewModalOpen] = useState(false);
-  const [captureTarget, setCaptureTarget] = useState<'individual' | 'group' | null>(null);
+  const [captureTarget, setCaptureTarget] = useState<PreviewTarget | null>(null);
 
   // Refs for capture
   const captureRef = useRef<HTMLDivElement>(null);
 
   // Active Preview logic
-  const [activePreviewType, setActivePreviewType] = useState<'individual' | 'group'>('individual');
+  const [activePreviewType, setActivePreviewType] = useState<PreviewTarget>('individual');
 
   useEffect(() => {
       // Check for client ID passed via navigation state
@@ -162,6 +173,22 @@ export const DocumentsView = () => {
       return payerServicesCost + itemsCost;
   }, [groupPayerClient, groupInvoice.items, resolveService]);
 
+  const csvGroupTotalAmount = useMemo(() => {
+      return csvGroupInvoice.items.reduce((acc, item) => acc + item.value, 0);
+  }, [csvGroupInvoice.items]);
+
+  const ephemeralCsvPayerClient = useMemo<Client>(() => ({
+      id: 'csv-ephemeral',
+      fullName: csvPayerName.trim(),
+      documentType: 'CC',
+      documentId: '',
+      email: '',
+      whatsapp: '',
+      serviceStatus: 'Activo',
+      entryDate: csvInvoiceDate,
+      contractedServices: [],
+  }), [csvPayerName, csvInvoiceDate]);
+
   // --- Handlers ---
   const handleAddBeneficiaryToGroup = () => {
       if (!groupBeneficiaryId) return;
@@ -191,7 +218,7 @@ export const DocumentsView = () => {
       setGroupBeneficiaryId('');
   };
 
-  const handleOpenInvoicePreview = async (type: 'individual' | 'group') => {
+  const handleOpenInvoicePreview = async (type: PreviewTarget) => {
     setActivePreviewType(type);
     setCaptureTarget(type);
     setIsGenerating(true);
@@ -200,6 +227,7 @@ export const DocumentsView = () => {
   };
 
   const handleSaveInvoiceToStore = async () => {
+      if (activePreviewType === 'group-csv') return;
       try {
           const isIndividual = activePreviewType === 'individual';
           const client = isIndividual ? clientForInvoice : groupPayerClient;
@@ -779,13 +807,82 @@ export const DocumentsView = () => {
                     role="tabpanel"
                     className="bg-card rounded-2xl border border-border p-6 space-y-6 animate-in fade-in-0 duration-150"
                 >
-                    <div className="space-y-1">
-                        <h2 className="text-xl font-semibold tracking-tight text-foreground">Factura Grupal Multi-Cliente</h2>
-                        <p className="text-sm text-muted-foreground">
-                            Consolida en una sola cuenta de cobro los servicios del titular y de sus beneficiarios asociados.
-                        </p>
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                        <div className="space-y-1">
+                            <h2 className="text-xl font-semibold tracking-tight text-foreground">Factura Grupal Multi-Cliente</h2>
+                            <p className="text-sm text-muted-foreground">
+                                {groupSourceMode === 'db'
+                                    ? 'Consolida en una sola cuenta de cobro los servicios del titular y de sus beneficiarios asociados.'
+                                    : 'Sube un archivo CSV con pagador (asesor o cliente) e ítems para emitir una cuenta de cobro independiente.'}
+                            </p>
+                        </div>
+
+                        {/* Mode Switcher: Database vs Independent CSV */}
+                        <div
+                            role="group"
+                            aria-label="Origen de datos de Factura Grupal"
+                            className="inline-flex items-center gap-1 p-1 rounded-lg bg-muted border border-border self-start md:self-auto shrink-0"
+                        >
+                            <button
+                                type="button"
+                                onClick={() => setGroupSourceMode('db')}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md whitespace-nowrap transition-colors ${
+                                    groupSourceMode === 'db'
+                                        ? 'bg-background text-foreground shadow-sm'
+                                        : 'text-muted-foreground hover:text-foreground'
+                                }`}
+                            >
+                                <Database className="h-3.5 w-3.5 shrink-0" />
+                                Desde Base de Datos
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setGroupSourceMode('csv')}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md whitespace-nowrap transition-colors ${
+                                    groupSourceMode === 'csv'
+                                        ? 'bg-background text-foreground shadow-sm'
+                                        : 'text-muted-foreground hover:text-foreground'
+                                }`}
+                            >
+                                <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
+                                Desde Archivo CSV
+                            </button>
+                        </div>
                     </div>
 
+                    {groupSourceMode === 'csv' ? (
+                        <GroupInvoiceCsvPanel
+                            payerName={csvPayerName}
+                            onPayerNameChange={setCsvPayerName}
+                            payerRole={csvPayerRole}
+                            onPayerRoleChange={setCsvPayerRole}
+                            invoiceDate={csvInvoiceDate}
+                            onInvoiceDateChange={setCsvInvoiceDate}
+                            items={csvGroupInvoice.items}
+                            newItem={csvGroupInvoice.newItem}
+                            onNewItemChange={csvGroupInvoice.setNewItem}
+                            onAddItem={csvGroupInvoice.addItem}
+                            onUpdateItem={csvGroupInvoice.updateItem}
+                            onRemoveItem={csvGroupInvoice.removeItem}
+                            onReplaceItems={csvGroupInvoice.replaceItems}
+                            onAppendItems={csvGroupInvoice.addItemsBulk}
+                            onClearAll={() => {
+                                setCsvPayerName('');
+                                setCsvFileMeta(null);
+                                csvGroupInvoice.clearItems();
+                                csvGroupInvoice.setNewItem({ description: '', value: '' });
+                            }}
+                            fileMeta={csvFileMeta}
+                            onFileMetaChange={setCsvFileMeta}
+                            totalAmount={csvGroupTotalAmount}
+                            isGenerating={isGenerating}
+                            onPreview={() => handleOpenInvoicePreview('group-csv')}
+                            advisors={advisors}
+                            clients={clients}
+                            catalogServices={catalogServices}
+                        />
+                    ) : (
+                    <>
                     {/* Payer Selection */}
                     <div className="flex flex-col md:flex-row gap-4 items-end">
                         <div className="space-y-1.5 flex-1 w-full">
@@ -983,6 +1080,8 @@ export const DocumentsView = () => {
                                 </Button>
                             </div>
                         </div>
+                    )}
+                    </>
                     )}
                 </div>
             )}
@@ -1201,6 +1300,14 @@ export const DocumentsView = () => {
                                             invoiceDate={new Date(groupInvoiceDate + 'T12:00:00')}
                                         />
                                     )}
+                                    {captureTarget === 'group-csv' && ephemeralCsvPayerClient.fullName && (
+                                        <InvoicePreview
+                                            client={ephemeralCsvPayerClient}
+                                            additionalItems={csvGroupInvoice.items}
+                                            totalAmount={csvGroupTotalAmount}
+                                            invoiceDate={new Date(csvInvoiceDate + 'T12:00:00')}
+                                        />
+                                    )}
                                 </div>
                             </div>
                         </div>
@@ -1212,10 +1319,17 @@ export const DocumentsView = () => {
                         </div>
                     )}
                 </div>
-                <DialogFooter className="sm:justify-between gap-2">
-                    <Button variant="outline" onClick={() => setIsPreviewModalOpen(false)}>Cerrar</Button>
+                <DialogFooter className="sm:justify-between items-center gap-2">
+                    <div className="flex items-center gap-3">
+                        <Button variant="outline" onClick={() => setIsPreviewModalOpen(false)}>Cerrar</Button>
+                        {activePreviewType === 'group-csv' && (
+                            <span className="text-xs text-muted-foreground">
+                                Modo CSV independiente (no afecta Google Sheets)
+                            </span>
+                        )}
+                    </div>
                     <div className="flex gap-2">
-                        {canWrite && (
+                        {canWrite && activePreviewType !== 'group-csv' && (
                             <Button variant="secondary" onClick={handleSaveInvoiceToStore} disabled={isGenerating || isSavingInvoice}>
                                 {isSavingInvoice ? (
                                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
