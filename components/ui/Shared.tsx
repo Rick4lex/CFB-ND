@@ -167,8 +167,16 @@ export const CardContent = ({ className, children }: any) => <div className={`p-
 export const CardFooter = ({ className, children }: any) => <div className={`flex items-center p-6 pt-0 ${className}`}>{children}</div>;
 
 // --- Dialog ---
-export const DialogTrigger = ({ children, ...props }: any) => {
-    return cloneElement(children, props);
+export const DialogTrigger = ({ children, asChild: _asChild, ...props }: any) => {
+    if (!isValidElement(children)) return <span {...props}>{children}</span>;
+    const childProps = (children.props as any) || {};
+    return cloneElement(children as ReactElement<any>, {
+        ...props,
+        onClick: (e: any) => {
+            childProps.onClick?.(e);
+            props.onClick?.(e);
+        },
+    });
 }
 DialogTrigger.displayName = 'DialogTrigger';
 
@@ -240,8 +248,16 @@ export const Dialog = ({ open, onOpenChange, children }: any) => {
 };
 
 // --- Sheet (Sidebar) ---
-export const SheetTrigger = ({ children, ...props }: any) => {
-    return cloneElement(children, props);
+export const SheetTrigger = ({ children, asChild: _asChild, ...props }: any) => {
+    if (!isValidElement(children)) return <span {...props}>{children}</span>;
+    const childProps = (children.props as any) || {};
+    return cloneElement(children as ReactElement<any>, {
+        ...props,
+        onClick: (e: any) => {
+            childProps.onClick?.(e);
+            props.onClick?.(e);
+        },
+    });
 }
 SheetTrigger.displayName = 'SheetTrigger';
 
