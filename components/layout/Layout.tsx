@@ -124,24 +124,24 @@ export const PageLayout = ({ title, subtitle, onBack, onBackRoute, actions, chil
     };
 
     return (
-        <div className="animate-in fade-in slide-in-from-bottom-4 duration-500 container max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 pb-safe">
-            <div className="flex flex-col gap-6 mb-8">
+        <div className="animate-in fade-in slide-in-from-bottom-4 duration-500 container max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-8 pb-safe">
+            <div className="flex flex-col gap-3 sm:gap-6 mb-4 sm:mb-8">
                 {(onBack || onBackRoute) && (
                     <button onClick={handleBack} className="group flex items-center text-sm font-medium text-muted-foreground hover:text-primary transition-colors w-fit">
                         <ArrowLeft className="mr-2 h-4 w-4 group-hover:-translate-x-1 transition-transform" /> Volver
                     </button>
                 )}
                 
-                <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-6 pb-6 border-b border-border/60">
-                    <div className="space-y-2">
-                        <h1 className="text-3xl md:text-4xl font-bold font-belanosima text-foreground tracking-tight leading-tight">{title}</h1>
-                        {subtitle && <p className="text-muted-foreground text-base md:text-lg max-w-2xl">{subtitle}</p>}
+                <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-3 sm:gap-6 pb-4 sm:pb-6 border-b border-border/60">
+                    <div className="space-y-1 sm:space-y-2">
+                        <h1 className="text-2xl sm:text-3xl md:text-4xl font-bold font-belanosima text-foreground tracking-tight leading-tight">{title}</h1>
+                        {subtitle && <p className="text-muted-foreground text-sm sm:text-base md:text-lg max-w-2xl">{subtitle}</p>}
                     </div>
-                    {actions && <div className="flex flex-wrap gap-3 w-full md:w-auto">{actions}</div>}
+                    {actions && <div className="flex flex-wrap gap-2 sm:gap-3 w-full md:w-auto">{actions}</div>}
                 </div>
             </div>
             
-            <main className="space-y-8">
+            <main className="space-y-4 sm:space-y-8">
                 {children}
             </main>
         </div>

@@ -7,9 +7,6 @@ import {
   FileText,
   Trash2,
   Filter,
-  Users,
-  Clock,
-  CheckCircle,
   ChevronLeft,
   ChevronRight,
   X,
@@ -21,6 +18,9 @@ import {
   Plus,
   Loader2,
   RefreshCw,
+  SlidersHorizontal,
+  MoreVertical,
+  Calendar,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import Papa from 'papaparse';
@@ -39,7 +39,6 @@ import {
   SelectTrigger,
   SelectValue,
   Card,
-  CardContent,
   Table,
   TableBody,
   TableCell,
@@ -107,6 +106,29 @@ const getStatusBadgeVariant = (status: string) => {
 
 const getStatusLabel = (status: string) => CLIENT_STATUS_META[status]?.label || status;
 
+const isCurrentMonthEntry = (entryDate?: string): boolean => {
+  if (!entryDate) return false;
+  const trimmed = String(entryDate).trim();
+  if (!trimmed) return false;
+  const now = new Date();
+  const currentYear = now.getFullYear();
+  const currentMonth = now.getMonth() + 1;
+
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{1,2})/);
+  if (isoMatch) {
+    return Number(isoMatch[1]) === currentYear && Number(isoMatch[2]) === currentMonth;
+  }
+
+  const latamMatch = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (latamMatch) {
+    return Number(latamMatch[3]) === currentYear && Number(latamMatch[2]) === currentMonth;
+  }
+
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return false;
+  return parsed.getFullYear() === currentYear && parsed.getMonth() + 1 === currentMonth;
+};
+
 export const ClientsView = () => {
   const navigate = useNavigate();
   const { toast } = useToast();
@@ -167,7 +189,9 @@ export const ClientsView = () => {
   const [advisorFilter, setAdvisorFilter] = useState<string>('all');
   const [debtFilter, setDebtFilter] = useState<'all' | 'debtors' | 'current'>('all');
   const [serviceFilter, setServiceFilter] = useState<string>('all');
+  const [onlyThisMonth, setOnlyThisMonth] = useState(false);
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest' | 'name'>('newest');
+  const [isMobileFiltersOpen, setIsMobileFiltersOpen] = useState(false);
 
   // Pagination & Server Query State
   const [currentPage, setCurrentPage] = useState(1);
@@ -204,6 +228,8 @@ export const ClientsView = () => {
       const hasBalance =
         debtFilter === 'debtors' ? 'positive' : debtFilter === 'current' ? 'zero' : '';
 
+      const needsClientSideFilter = serviceFilter !== 'all' || onlyThisMonth;
+
       const res = await gasClient.clientsQuery({
         q: debouncedSearchTerm,
         serviceStatus: statusFilter === 'all' ? '' : statusFilter,
@@ -211,8 +237,8 @@ export const ClientsView = () => {
         hasBalance,
         sortBy,
         sortDir,
-        page: serviceFilter === 'all' ? currentPage : 1,
-        pageSize: serviceFilter === 'all' ? ITEMS_PER_PAGE : 500,
+        page: needsClientSideFilter ? 1 : currentPage,
+        pageSize: needsClientSideFilter ? 500 : ITEMS_PER_PAGE,
       });
 
       if (seq === fetchSeqRef.current) {
@@ -228,7 +254,7 @@ export const ClientsView = () => {
         setIsLoadingClients(false);
       }
     }
-  }, [isAuthenticated, debouncedSearchTerm, statusFilter, advisorFilter, debtFilter, serviceFilter, sortOrder, currentPage]);
+  }, [isAuthenticated, debouncedSearchTerm, statusFilter, advisorFilter, debtFilter, serviceFilter, onlyThisMonth, sortOrder, currentPage]);
 
   useEffect(() => {
     fetchClientsFromServer();
@@ -298,7 +324,8 @@ export const ClientsView = () => {
               : (c.balance || 0) <= 0;
         const matchesService =
           serviceFilter === 'all' || (c.contractedServices && c.contractedServices.includes(serviceFilter));
-        return matchesSearch && matchesStatus && matchesAdvisor && matchesDebt && matchesService;
+        const matchesMonth = !onlyThisMonth || isCurrentMonthEntry(c.entryDate);
+        return matchesSearch && matchesStatus && matchesAdvisor && matchesDebt && matchesService && matchesMonth;
       });
 
     result.sort((a, b) => {
@@ -309,7 +336,7 @@ export const ClientsView = () => {
     });
 
     return result;
-  }, [isAuthenticated, localClients, transactions, debouncedSearchTerm, statusFilter, advisorFilter, debtFilter, serviceFilter, sortOrder]);
+  }, [isAuthenticated, localClients, transactions, debouncedSearchTerm, statusFilter, advisorFilter, debtFilter, serviceFilter, onlyThisMonth, sortOrder]);
 
   // Filas visibles en la tabla (servidor o local)
   const { displayedClients, totalFilteredCount, totalPages } = useMemo(() => {
@@ -328,12 +355,16 @@ export const ClientsView = () => {
       calculatedLtv: c.ltv || 0,
     }));
 
-    if (serviceFilter !== 'all') {
-      const bySrv = rawItems.filter((c) => c.contractedServices?.includes(serviceFilter));
-      const pages = Math.max(1, Math.ceil(bySrv.length / ITEMS_PER_PAGE));
+    if (serviceFilter !== 'all' || onlyThisMonth) {
+      const filtered = rawItems.filter((c) => {
+        const okService = serviceFilter === 'all' || Boolean(c.contractedServices?.includes(serviceFilter));
+        const okMonth = !onlyThisMonth || isCurrentMonthEntry(c.entryDate);
+        return okService && okMonth;
+      });
+      const pages = Math.max(1, Math.ceil(filtered.length / ITEMS_PER_PAGE));
       return {
-        displayedClients: bySrv.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE),
-        totalFilteredCount: bySrv.length,
+        displayedClients: filtered.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE),
+        totalFilteredCount: filtered.length,
         totalPages: pages,
       };
     }
@@ -343,34 +374,75 @@ export const ClientsView = () => {
       totalFilteredCount: serverData?.total ?? 0,
       totalPages: serverData?.totalPages ?? 1,
     };
-  }, [isAuthenticated, serverData, localFilteredClients, serviceFilter, currentPage]);
+  }, [isAuthenticated, serverData, localFilteredClients, serviceFilter, onlyThisMonth, currentPage]);
 
-  // KPIs globales
+  // KPIs globales (7 métricas reales sin consultas extra)
   const stats = useMemo(() => {
-    if (isAuthenticated && serverData) {
-      const byStatus = serverData.facets?.byStatus || {};
-      const active = (byStatus['Activo'] || 0) + (byStatus['active_current'] || 0);
-      const pending =
-        (byStatus['En trámite'] || 0) +
-        (byStatus['Documentación pendiente'] || 0) +
-        (byStatus['negotiation'] || 0);
+    if (isAuthenticated) {
+      const byStatus = serverData?.facets?.byStatus || {};
+      const activeByLegacy = byStatus['Activo'] || 0;
+      const activeByModern = byStatus['active_current'] || 0;
+      const active = serverData
+        ? activeByLegacy + activeByModern
+        : clientsLite.filter((c) => c.serviceStatus === 'Activo' || c.serviceStatus === 'active_current').length;
+
+      const pendingCandidates: Array<[string, number]> = [
+        ['En trámite', byStatus['En trámite'] || 0],
+        ['Documentación pendiente', byStatus['Documentación pendiente'] || 0],
+        ['negotiation', byStatus['negotiation'] || 0],
+      ];
+      pendingCandidates.sort((a, b) => b[1] - a[1]);
+
+      const pending = serverData
+        ? pendingCandidates.reduce((sum, [, count]) => sum + count, 0)
+        : clientsLite.filter((c) =>
+            ['En trámite', 'Documentación pendiente', 'negotiation'].includes(c.serviceStatus)
+          ).length;
+
+      const debtors = clientsLite.filter((c) => (c.balance || 0) > 0).length;
       const receivable = clientsLite.reduce((sum, c) => sum + (c.balance || 0), 0);
+      const newThisMonth = clientsLite.filter((c) => isCurrentMonthEntry(c.entryDate)).length;
+      const totalLtv = clientsLite.reduce((sum, c) => sum + (c.ltv || 0), 0);
+
       return {
-        total: serverData.totalAllClients,
+        total: serverData?.totalAllClients ?? clientsLite.length,
         active,
-        pending,
+        debtors,
         receivable,
+        pending,
+        newThisMonth,
+        totalLtv,
+        activeStatusKey: activeByModern > activeByLegacy ? 'active_current' : 'Activo',
+        pendingStatusKey: pendingCandidates[0][1] > 0 ? pendingCandidates[0][0] : 'En trámite',
       };
     }
 
+    const incomeByClient = new Map<string, number>();
+    transactions.forEach((t) => {
+      if (t.type === 'INCOME' && t.clientId) {
+        incomeByClient.set(t.clientId, (incomeByClient.get(t.clientId) || 0) + (t.amount || 0));
+      }
+    });
+
     const totalBalance = localClients.reduce((sum, c) => sum + (c.balance || 0), 0);
+    const debtors = localClients.filter((c) => (c.balance || 0) > 0).length;
+    const newThisMonth = localClients.filter((c) => isCurrentMonthEntry(c.entryDate)).length;
+    const totalLtv = localClients.reduce((sum, c) => sum + (incomeByClient.get(c.id) || c.ltv || 0), 0);
+
     return {
       total: localClients.length,
-      active: localClients.filter((c) => c.serviceStatus === 'Activo').length,
-      pending: localClients.filter((c) => ['En trámite', 'Documentación pendiente'].includes(c.serviceStatus)).length,
+      active: localClients.filter((c) => c.serviceStatus === 'Activo' || c.serviceStatus === 'active_current').length,
+      debtors,
       receivable: totalBalance,
+      pending: localClients.filter((c) =>
+        ['En trámite', 'Documentación pendiente', 'negotiation'].includes(c.serviceStatus)
+      ).length,
+      newThisMonth,
+      totalLtv,
+      activeStatusKey: 'Activo',
+      pendingStatusKey: 'En trámite',
     };
-  }, [isAuthenticated, serverData, clientsLite, localClients]);
+  }, [isAuthenticated, serverData, clientsLite, localClients, transactions]);
 
   // --- Handlers ---
   const handleOpenProfile = (client: Client) => {
@@ -508,10 +580,11 @@ export const ClientsView = () => {
           page: 1,
           pageSize: 500,
         });
-        sourceToExport =
-          serviceFilter === 'all'
-            ? allRes.items
-            : allRes.items.filter((c) => c.contractedServices?.includes(serviceFilter));
+        sourceToExport = allRes.items.filter((c) => {
+          const okService = serviceFilter === 'all' || Boolean(c.contractedServices?.includes(serviceFilter));
+          const okMonth = !onlyThisMonth || isCurrentMonthEntry(c.entryDate);
+          return okService && okMonth;
+        });
       } catch {
         // Exportar página actual como respaldo
       }
@@ -724,8 +797,129 @@ export const ClientsView = () => {
     setAdvisorFilter('all');
     setDebtFilter('all');
     setServiceFilter('all');
+    setOnlyThisMonth(false);
     setCurrentPage(1);
   };
+
+  const activeFilterCount =
+    (statusFilter !== 'all' ? 1 : 0) +
+    (advisorFilter !== 'all' ? 1 : 0) +
+    (debtFilter !== 'all' ? 1 : 0) +
+    (serviceFilter !== 'all' ? 1 : 0) +
+    (onlyThisMonth ? 1 : 0);
+
+  const isNoQuickFilter = statusFilter === 'all' && debtFilter === 'all' && !onlyThisMonth;
+  const isActiveKpiSelected = statusFilter === stats.activeStatusKey;
+  const isDebtKpiSelected = debtFilter === 'debtors';
+  const isPendingKpiSelected = statusFilter === stats.pendingStatusKey;
+
+  const handleQuickKpiFilter = (target: 'all' | 'active' | 'debtors' | 'pending' | 'thisMonth') => {
+    setCurrentPage(1);
+    if (target === 'all') {
+      setStatusFilter('all');
+      setDebtFilter('all');
+      setOnlyThisMonth(false);
+      return;
+    }
+    if (target === 'active') {
+      setStatusFilter((prev) => (prev === stats.activeStatusKey ? 'all' : stats.activeStatusKey));
+      return;
+    }
+    if (target === 'debtors') {
+      setDebtFilter((prev) => (prev === 'debtors' ? 'all' : 'debtors'));
+      return;
+    }
+    if (target === 'pending') {
+      setStatusFilter((prev) => (prev === stats.pendingStatusKey ? 'all' : stats.pendingStatusKey));
+      return;
+    }
+    if (target === 'thisMonth') {
+      setOnlyThisMonth((prev) => !prev);
+    }
+  };
+
+  const kpiItems: Array<{
+    id: string;
+    label: string;
+    value: string | number;
+    valueClass: string;
+    active?: boolean;
+    onClick?: () => void;
+    title: string;
+    wide?: boolean;
+    mdSpan: string;
+  }> = [
+    {
+      id: 'total',
+      label: 'Total clientes',
+      value: stats.total,
+      valueClass: 'text-foreground',
+      active: isNoQuickFilter,
+      onClick: () => handleQuickKpiFilter('all'),
+      title: 'Mostrar todos los clientes',
+      mdSpan: 'md:col-span-2 xl:col-span-1',
+    },
+    {
+      id: 'active',
+      label: 'Activos',
+      value: stats.active,
+      valueClass: 'text-emerald-600 dark:text-emerald-400',
+      active: isActiveKpiSelected,
+      onClick: () => handleQuickKpiFilter('active'),
+      title: 'Filtrar clientes con servicio activo',
+      mdSpan: 'md:col-span-2 xl:col-span-1',
+    },
+    {
+      id: 'debtors',
+      label: 'Con deuda',
+      value: stats.debtors,
+      valueClass: 'text-rose-600 dark:text-rose-400',
+      active: isDebtKpiSelected,
+      onClick: () => handleQuickKpiFilter('debtors'),
+      title: 'Filtrar clientes con saldo pendiente',
+      mdSpan: 'md:col-span-3 xl:col-span-1',
+    },
+    {
+      id: 'receivable',
+      label: 'Cartera por cobrar',
+      value: formatCurrency(stats.receivable),
+      valueClass: 'text-rose-600 dark:text-rose-400',
+      active: isDebtKpiSelected,
+      onClick: () => handleQuickKpiFilter('debtors'),
+      title: 'Filtrar clientes con saldo pendiente',
+      wide: true,
+      mdSpan: 'md:col-span-5 xl:col-span-1',
+    },
+    {
+      id: 'pending',
+      label: 'En trámite',
+      value: stats.pending,
+      valueClass: 'text-amber-600 dark:text-amber-400',
+      active: isPendingKpiSelected,
+      onClick: () => handleQuickKpiFilter('pending'),
+      title: 'Filtrar clientes en trámite',
+      mdSpan: 'md:col-span-3 xl:col-span-1',
+    },
+    {
+      id: 'newThisMonth',
+      label: 'Nuevos (mes)',
+      value: stats.newThisMonth,
+      valueClass: 'text-blue-600 dark:text-blue-400',
+      active: onlyThisMonth,
+      onClick: () => handleQuickKpiFilter('thisMonth'),
+      title: 'Filtrar clientes ingresados este mes',
+      mdSpan: 'md:col-span-4 xl:col-span-1',
+    },
+    {
+      id: 'totalLtv',
+      label: 'LTV acumulado',
+      value: formatCurrency(stats.totalLtv),
+      valueClass: 'text-foreground',
+      title: 'Valor histórico total ingresado por clientes',
+      wide: true,
+      mdSpan: 'md:col-span-5 xl:col-span-1',
+    },
+  ];
 
   const rangeStart = totalFilteredCount === 0 ? 0 : (currentPage - 1) * ITEMS_PER_PAGE + 1;
   const rangeEnd = Math.min(currentPage * ITEMS_PER_PAGE, totalFilteredCount);
@@ -736,113 +930,338 @@ export const ClientsView = () => {
       subtitle="Administra tu base de datos centralizada en Google Sheets."
       onBackRoute="/app/dashboard"
       actions={
-        <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
-          {isAuthenticated && (
-            <Button
-              variant="outline"
-              size="icon"
-              onClick={() => {
-                fetchClientsFromServer();
-                loadClientsLite(true).catch(() => {});
-              }}
-              disabled={isLoadingClients}
-              title="Actualizar desde Google Sheets"
-            >
-              <RefreshCw className={`h-4 w-4 ${isLoadingClients ? 'animate-spin' : ''}`} />
-            </Button>
-          )}
-          <Button variant="outline" className="w-full sm:w-auto" onClick={() => setIsAdvisorModalOpen(true)}>
-            <UserCog className="mr-2 h-4 w-4" /> Asesores
-          </Button>
-          <Button variant="outline" className="w-full sm:w-auto" onClick={() => setIsEntityModalOpen(true)}>
-            <Building className="mr-2 h-4 w-4" /> Entidades
-          </Button>
-
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="outline" className="w-full sm:w-auto" title="Importar/Exportar CSV">
-                <Download className="mr-2 h-4 w-4" /> CSV
+        <div className="w-full sm:w-auto">
+          {/* Acciones compactas en 1 sola fila para móvil */}
+          <div className="flex sm:hidden items-center gap-2 w-full">
+            {canWrite && (
+              <Button className="flex-1 h-11 shadow-sm" onClick={handleCreate}>
+                <PlusCircle className="mr-2 h-4 w-4" /> Nuevo Cliente
               </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-48">
-              <DropdownMenuItem onClick={handleExportCSV} className="cursor-pointer">
-                <Download className="mr-2 h-4 w-4" /> Exportar CSV
-              </DropdownMenuItem>
-              {canWrite && (
-                <>
-                  <DropdownMenuItem onClick={() => fileInputRef.current?.click()} className="cursor-pointer">
-                    <Upload className="mr-2 h-4 w-4" /> Importar CSV (Archivo)
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => setIsQuickImportOpen(true)} className="cursor-pointer">
-                    <ClipboardList className="mr-2 h-4 w-4" /> Pegar Datos (Texto)
-                  </DropdownMenuItem>
-                </>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <input type="file" ref={fileInputRef} className="hidden" accept=".csv" onChange={handleImportCSV} />
+            )}
+            {isAuthenticated && (
+              <Button
+                variant="outline"
+                size="icon"
+                className="h-11 w-11 shrink-0"
+                onClick={() => {
+                  fetchClientsFromServer();
+                  loadClientsLite(true).catch(() => {});
+                }}
+                disabled={isLoadingClients}
+                title="Actualizar desde Google Sheets"
+              >
+                <RefreshCw className={`h-4 w-4 ${isLoadingClients ? 'animate-spin' : ''}`} />
+              </Button>
+            )}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="icon" className="h-11 w-11 shrink-0" title="Más opciones">
+                  <MoreVertical className="h-4 w-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-56">
+                <DropdownMenuItem onClick={() => setIsAdvisorModalOpen(true)} className="cursor-pointer">
+                  <UserCog className="mr-2 h-4 w-4" /> Gestionar Asesores
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setIsEntityModalOpen(true)} className="cursor-pointer">
+                  <Building className="mr-2 h-4 w-4" /> Gestionar Entidades
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={handleExportCSV} className="cursor-pointer">
+                  <Download className="mr-2 h-4 w-4" /> Exportar CSV
+                </DropdownMenuItem>
+                {canWrite && (
+                  <>
+                    <DropdownMenuItem onClick={() => fileInputRef.current?.click()} className="cursor-pointer">
+                      <Upload className="mr-2 h-4 w-4" /> Importar CSV (Archivo)
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => setIsQuickImportOpen(true)} className="cursor-pointer">
+                      <ClipboardList className="mr-2 h-4 w-4" /> Pegar Datos (Texto)
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
 
-          {canWrite && (
-            <Button className="w-full sm:w-auto shadow-lg shadow-primary/20" onClick={handleCreate}>
-              <PlusCircle className="mr-2 h-4 w-4" /> Nuevo Cliente
+          {/* Acciones completas en escritorio */}
+          <div className="hidden sm:flex flex-row gap-2 w-auto">
+            {isAuthenticated && (
+              <Button
+                variant="outline"
+                size="icon"
+                onClick={() => {
+                  fetchClientsFromServer();
+                  loadClientsLite(true).catch(() => {});
+                }}
+                disabled={isLoadingClients}
+                title="Actualizar desde Google Sheets"
+              >
+                <RefreshCw className={`h-4 w-4 ${isLoadingClients ? 'animate-spin' : ''}`} />
+              </Button>
+            )}
+            <Button variant="outline" onClick={() => setIsAdvisorModalOpen(true)}>
+              <UserCog className="mr-2 h-4 w-4" /> Asesores
             </Button>
-          )}
+            <Button variant="outline" onClick={() => setIsEntityModalOpen(true)}>
+              <Building className="mr-2 h-4 w-4" /> Entidades
+            </Button>
+
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" title="Importar/Exportar CSV">
+                  <Download className="mr-2 h-4 w-4" /> CSV
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-48">
+                <DropdownMenuItem onClick={handleExportCSV} className="cursor-pointer">
+                  <Download className="mr-2 h-4 w-4" /> Exportar CSV
+                </DropdownMenuItem>
+                {canWrite && (
+                  <>
+                    <DropdownMenuItem onClick={() => fileInputRef.current?.click()} className="cursor-pointer">
+                      <Upload className="mr-2 h-4 w-4" /> Importar CSV (Archivo)
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => setIsQuickImportOpen(true)} className="cursor-pointer">
+                      <ClipboardList className="mr-2 h-4 w-4" /> Pegar Datos (Texto)
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            {canWrite && (
+              <Button className="shadow-lg shadow-primary/20" onClick={handleCreate}>
+                <PlusCircle className="mr-2 h-4 w-4" /> Nuevo Cliente
+              </Button>
+            )}
+          </div>
+          <input type="file" ref={fileInputRef} className="hidden" accept=".csv" onChange={handleImportCSV} />
         </div>
       }
     >
       <QuickImportDialog open={isQuickImportOpen} onOpenChange={setIsQuickImportOpen} onImport={processCSVData} />
 
-      {/* STATS DASHBOARD */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <Card className="bg-gradient-to-br from-blue-50 to-blue-100/50 dark:from-blue-950/40 dark:to-blue-900/10 border-blue-100 dark:border-blue-900">
-          <CardContent className="p-6 flex items-center justify-between">
-            <div>
-              <p className="text-sm font-medium text-blue-600 dark:text-blue-400">Total Clientes</p>
-              <h3 className="text-3xl font-bold mt-1 tabular-nums">{stats.total}</h3>
+      {/* KPIs — Móvil: riel horizontal deslizable con número grande y toque para filtrar */}
+      <div
+        className="md:hidden -mx-4 px-4 flex gap-2.5 overflow-x-auto snap-x snap-mandatory pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        aria-label="Indicadores de clientes"
+      >
+        {kpiItems.map((kpi) => {
+          const isInteractive = Boolean(kpi.onClick);
+          const baseClasses = `snap-start shrink-0 ${
+            kpi.wide ? 'min-w-[152px]' : 'min-w-[104px]'
+          } rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+            kpi.active
+              ? 'border-primary bg-primary/5 ring-1 ring-primary/25'
+              : 'border-border bg-card'
+          }`;
+
+          if (isInteractive) {
+            return (
+              <button
+                key={kpi.id}
+                type="button"
+                onClick={kpi.onClick}
+                aria-pressed={kpi.active}
+                title={kpi.title}
+                className={`${baseClasses} active:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}
+              >
+                <span className={`block text-2xl font-bold tracking-tight leading-none tabular-nums whitespace-nowrap ${kpi.valueClass}`}>
+                  {kpi.value}
+                </span>
+                <span className="block text-[11px] font-medium text-muted-foreground mt-1.5 whitespace-nowrap">
+                  {kpi.label}
+                </span>
+              </button>
+            );
+          }
+
+          return (
+            <div key={kpi.id} title={kpi.title} className={baseClasses}>
+              <span className={`block text-2xl font-bold tracking-tight leading-none tabular-nums whitespace-nowrap ${kpi.valueClass}`}>
+                {kpi.value}
+              </span>
+              <span className="block text-[11px] font-medium text-muted-foreground mt-1.5 whitespace-nowrap">
+                {kpi.label}
+              </span>
             </div>
-            <div className="h-12 w-12 bg-white/50 dark:bg-blue-900/50 rounded-2xl flex items-center justify-center shadow-sm">
-              <Users className="h-6 w-6 text-blue-600 dark:text-blue-400" />
-            </div>
-          </CardContent>
-        </Card>
-        <Card className="bg-gradient-to-br from-green-50 to-green-100/50 dark:from-green-950/40 dark:to-green-900/10 border-green-100 dark:border-green-900">
-          <CardContent className="p-6 flex items-center justify-between">
-            <div>
-              <p className="text-sm font-medium text-green-600 dark:text-green-400">Servicios Activos</p>
-              <h3 className="text-3xl font-bold mt-1 tabular-nums">{stats.active}</h3>
-            </div>
-            <div className="h-12 w-12 bg-white/50 dark:bg-green-900/50 rounded-2xl flex items-center justify-center shadow-sm">
-              <CheckCircle className="h-6 w-6 text-green-600 dark:text-green-400" />
-            </div>
-          </CardContent>
-        </Card>
-        <Card className="bg-gradient-to-br from-amber-50 to-amber-100/50 dark:from-amber-950/40 dark:to-amber-900/10 border-amber-100 dark:border-amber-900">
-          <CardContent className="p-6 flex items-center justify-between">
-            <div>
-              <p className="text-sm font-medium text-amber-600 dark:text-amber-400">En Trámite</p>
-              <h3 className="text-3xl font-bold mt-1 tabular-nums">{stats.pending}</h3>
-            </div>
-            <div className="h-12 w-12 bg-white/50 dark:bg-amber-900/50 rounded-2xl flex items-center justify-center shadow-sm">
-              <Clock className="h-6 w-6 text-amber-600 dark:text-amber-400" />
-            </div>
-          </CardContent>
-        </Card>
-        <Card className="bg-gradient-to-br from-rose-50 to-rose-100/50 dark:from-rose-950/40 dark:to-rose-900/10 border-rose-100 dark:border-rose-900">
-          <CardContent className="p-6 flex items-center justify-between">
-            <div>
-              <p className="text-sm font-medium text-rose-600 dark:text-rose-400">Cartera por Cobrar</p>
-              <h3 className="text-3xl font-bold mt-1 tabular-nums">{formatCurrency(stats.receivable)}</h3>
-            </div>
-            <div className="h-12 w-12 bg-white/50 dark:bg-rose-900/50 rounded-2xl flex items-center justify-center shadow-sm">
-              <div className="h-6 w-6 flex items-center justify-center font-bold text-rose-600 dark:text-rose-400">$</div>
-            </div>
-          </CardContent>
-        </Card>
+          );
+        })}
       </div>
 
-      {/* FILTER BAR */}
-      <div className="bg-card p-4 rounded-xl border shadow-sm mb-6 space-y-4">
-        <div className="flex flex-col md:flex-row gap-4">
+      {/* KPIs — Escritorio (PC): barra ejecutiva horizontal unificada de 7 métricas con clic para filtrar */}
+      <div className="hidden md:block rounded-xl border border-border bg-card overflow-hidden">
+        <div className="grid md:grid-cols-12 xl:grid-cols-[minmax(0,0.9fr)_minmax(0,0.85fr)_minmax(0,0.95fr)_minmax(0,1.45fr)_minmax(0,0.95fr)_minmax(0,1fr)_minmax(0,1.55fr)] -mr-px -mb-px">
+          {kpiItems.map((kpi) => {
+            const isInteractive = Boolean(kpi.onClick);
+            const cellClasses = `relative px-4 py-3.5 text-left border-r border-b border-border/70 transition-colors ${kpi.mdSpan} ${
+              kpi.active ? 'bg-primary/[0.06]' : ''
+            }`;
+
+            if (isInteractive) {
+              return (
+                <button
+                  key={kpi.id}
+                  type="button"
+                  onClick={kpi.onClick}
+                  aria-pressed={kpi.active}
+                  title={kpi.title}
+                  className={`${cellClasses} hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring cursor-pointer`}
+                >
+                  <span className={`block text-2xl font-bold tracking-tight leading-none tabular-nums truncate ${kpi.valueClass}`}>
+                    {kpi.value}
+                  </span>
+                  <span className="block text-xs font-medium text-muted-foreground mt-1.5 whitespace-nowrap truncate">
+                    {kpi.label}
+                  </span>
+                  {kpi.active && (
+                    <span className="absolute inset-x-0 bottom-0 h-0.5 bg-primary" aria-hidden="true" />
+                  )}
+                </button>
+              );
+            }
+
+            return (
+              <div key={kpi.id} title={kpi.title} className={cellClasses}>
+                <span className={`block text-2xl font-bold tracking-tight leading-none tabular-nums truncate ${kpi.valueClass}`}>
+                  {kpi.value}
+                </span>
+                <span className="block text-xs font-medium text-muted-foreground mt-1.5 whitespace-nowrap truncate">
+                  {kpi.label}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* FILTER BAR — Móvil: 1 sola fila compacta (búsqueda + botón de filtros/orden) */}
+      <div className="md:hidden space-y-2">
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1 min-w-0">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground h-4 w-4 pointer-events-none" />
+            <Input
+              id="search-clients-mobile"
+              name="search"
+              autoComplete="off"
+              placeholder="Buscar cliente o documento..."
+              className="pl-9 pr-9 bg-card h-11 text-sm"
+              value={searchTerm}
+              onChange={(e: ChangeEvent<HTMLInputElement>) => setSearchTerm(e.target.value)}
+            />
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => setSearchTerm('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 h-7 w-7 flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground"
+                aria-label="Limpiar búsqueda"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+          <Button
+            type="button"
+            variant={activeFilterCount > 0 ? 'default' : 'outline'}
+            className="h-11 px-3.5 shrink-0 gap-2 whitespace-nowrap"
+            onClick={() => setIsMobileFiltersOpen(true)}
+          >
+            <SlidersHorizontal className="h-4 w-4" />
+            <span className="text-sm font-medium">
+              Filtros{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+            </span>
+          </Button>
+        </div>
+
+        {/* Resumen compacto solo cuando hay filtros activos */}
+        {activeFilterCount > 0 && (
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5 text-xs">
+            {statusFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter('all');
+                  setCurrentPage(1);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-2.5 py-1.5 text-foreground whitespace-nowrap shrink-0"
+              >
+                <span className="text-muted-foreground">Estado:</span>
+                <span className="font-semibold">{getStatusLabel(statusFilter)}</span>
+                <X className="h-3 w-3 text-muted-foreground" />
+              </button>
+            )}
+            {advisorFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAdvisorFilter('all');
+                  setCurrentPage(1);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-2.5 py-1.5 text-foreground whitespace-nowrap shrink-0"
+              >
+                <span className="text-muted-foreground">Asesor:</span>
+                <span className="font-semibold">{advisorFilter}</span>
+                <X className="h-3 w-3 text-muted-foreground" />
+              </button>
+            )}
+            {debtFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDebtFilter('all');
+                  setCurrentPage(1);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-2.5 py-1.5 text-foreground whitespace-nowrap shrink-0"
+              >
+                <span className="text-muted-foreground">Pago:</span>
+                <span className="font-semibold">{debtFilter === 'debtors' ? 'Con deuda' : 'Al día'}</span>
+                <X className="h-3 w-3 text-muted-foreground" />
+              </button>
+            )}
+            {serviceFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setServiceFilter('all');
+                  setCurrentPage(1);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-2.5 py-1.5 text-foreground whitespace-nowrap shrink-0"
+              >
+                <span className="text-muted-foreground">Servicio:</span>
+                <span className="font-semibold">
+                  {availableServices.find((s) => s.id === serviceFilter)?.name || serviceFilter}
+                </span>
+                <X className="h-3 w-3 text-muted-foreground" />
+              </button>
+            )}
+            {onlyThisMonth && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOnlyThisMonth(false);
+                  setCurrentPage(1);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-2.5 py-1.5 text-foreground whitespace-nowrap shrink-0"
+              >
+                <span className="text-muted-foreground">Ingreso:</span>
+                <span className="font-semibold">Este mes</span>
+                <X className="h-3 w-3 text-muted-foreground" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="text-xs font-medium text-destructive px-2 py-1.5 whitespace-nowrap shrink-0"
+            >
+              Limpiar
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* FILTER BAR — Escritorio */}
+      <div className="hidden md:block bg-card p-4 rounded-xl border shadow-sm space-y-4">
+        <div className="flex flex-row gap-4">
           <div className="relative flex-grow">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground h-4 w-4" />
             <Input
@@ -856,7 +1275,7 @@ export const ClientsView = () => {
             />
           </div>
 
-          <div className="w-full md:w-[190px]">
+          <div className="w-[190px]">
             <Select
               value={sortOrder}
               onValueChange={(v: 'newest' | 'oldest' | 'name') => {
@@ -1029,6 +1448,26 @@ export const ClientsView = () => {
             </div>
           )}
 
+          {onlyThisMonth && (
+            <div className="flex items-center bg-blue-50 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-800 rounded-full px-1 pl-3 h-8">
+              <span className="text-xs font-medium text-blue-700 dark:text-blue-300 mr-1.5 flex items-center gap-1">
+                <Calendar className="w-3 h-3" /> Ingreso:
+              </span>
+              <span className="text-xs font-bold text-blue-900 dark:text-blue-100">Este mes</span>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6 rounded-full ml-1 hover:bg-blue-200 dark:hover:bg-blue-800"
+                onClick={() => {
+                  setOnlyThisMonth(false);
+                  setCurrentPage(1);
+                }}
+              >
+                <X className="h-3 w-3" />
+              </Button>
+            </div>
+          )}
+
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
@@ -1058,10 +1497,20 @@ export const ClientsView = () => {
                   Servicio Específico
                 </DropdownMenuItem>
               )}
+              {!onlyThisMonth && (
+                <DropdownMenuItem
+                  onClick={() => {
+                    setOnlyThisMonth(true);
+                    setCurrentPage(1);
+                  }}
+                >
+                  Nuevos este mes
+                </DropdownMenuItem>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
 
-          {(searchTerm || statusFilter !== 'all' || advisorFilter !== 'all' || debtFilter !== 'all' || serviceFilter !== 'all') && (
+          {(searchTerm || statusFilter !== 'all' || advisorFilter !== 'all' || debtFilter !== 'all' || serviceFilter !== 'all' || onlyThisMonth) && (
             <Button variant="ghost" size="sm" onClick={clearFilters} className="h-8 text-xs text-muted-foreground hover:text-destructive">
               Limpiar Todo
             </Button>
@@ -1070,7 +1519,7 @@ export const ClientsView = () => {
       </div>
 
       {queryError && (
-        <div className="mb-4 p-4 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-sm flex items-center justify-between gap-4">
+        <div className="p-3.5 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-sm flex items-center justify-between gap-4">
           <span>{queryError}</span>
           <Button size="sm" variant="outline" onClick={fetchClientsFromServer}>
             Reintentar
@@ -1078,9 +1527,106 @@ export const ClientsView = () => {
         </div>
       )}
 
-      {/* DATA TABLE */}
+      {/* DATA LIST (Móvil) + DATA TABLE (Escritorio) */}
       <Card className="overflow-hidden border shadow-sm">
-        <Table className="min-w-[800px] md:min-w-full">
+        {/* Lista táctil optimizada para móvil (sin scroll horizontal) */}
+        <div className="md:hidden divide-y divide-border">
+          {isLoadingClients && displayedClients.length === 0 ? (
+            <div className="py-14 px-4 text-center flex flex-col items-center justify-center text-muted-foreground gap-2">
+              <Loader2 className="h-7 w-7 animate-spin text-primary" />
+              <p className="text-sm">Consultando clientes en Google Sheets...</p>
+            </div>
+          ) : displayedClients.length > 0 ? (
+            displayedClients.map((c) => (
+              <div
+                key={c.id}
+                onClick={() => handleOpenProfile(c)}
+                className="px-3.5 py-3 flex items-center justify-between gap-2.5 active:bg-muted/50 transition-colors cursor-pointer"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[15px] text-foreground truncate">
+                      {c.fullName || 'Sin nombre registrado'}
+                    </span>
+                    <Badge variant={getStatusBadgeVariant(c.serviceStatus)} className="shrink-0 text-[11px] px-2 py-0.5">
+                      {getStatusLabel(c.serviceStatus)}
+                    </Badge>
+                  </div>
+                  <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                    <span className="font-mono tabular-nums">
+                      {c.documentType} {c.documentId}
+                    </span>
+                    {(c.whatsapp || c.phone) && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">{c.whatsapp || c.phone}</span>
+                      </>
+                    )}
+                    {c.balance && c.balance > 0 ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-semibold text-destructive tabular-nums">
+                          Deuda: {formatCurrency(c.balance)}
+                        </span>
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="shrink-0" onClick={(e) => e.stopPropagation()}>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-10 w-10 text-muted-foreground"
+                        aria-label={`Acciones para ${c.fullName}`}
+                      >
+                        <MoreVertical className="h-4 w-4" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-48">
+                      <DropdownMenuItem onClick={() => handleShowCredentials(c)} className="cursor-pointer">
+                        <KeyRound className="mr-2 h-4 w-4" /> Ver Accesos
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={() => navigate('/app/documentos', { state: { clientId: c.id } })}
+                        className="cursor-pointer"
+                      >
+                        <FileText className="mr-2 h-4 w-4" /> Generar Documentos
+                      </DropdownMenuItem>
+                      {canWrite && (
+                        <DropdownMenuItem onClick={() => handleRepairClick(c)} className="cursor-pointer">
+                          <Wrench className="mr-2 h-4 w-4" /> Editar Registro
+                        </DropdownMenuItem>
+                      )}
+                      {canDelete && (
+                        <DropdownMenuItem
+                          onClick={() => setClientToDelete(c)}
+                          className="cursor-pointer text-destructive focus:text-destructive"
+                        >
+                          <Trash2 className="mr-2 h-4 w-4" /> Eliminar
+                        </DropdownMenuItem>
+                      )}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              </div>
+            ))
+          ) : (
+            <div className="py-14 px-4 text-center flex flex-col items-center justify-center text-muted-foreground">
+              <Search className="h-9 w-9 mb-2 opacity-20" />
+              <p className="text-sm">No se encontraron clientes con los filtros actuales.</p>
+              <Button variant="link" onClick={clearFilters}>
+                Limpiar filtros
+              </Button>
+            </div>
+          )}
+        </div>
+
+        {/* Tabla completa para escritorio */}
+        <div className="hidden md:block">
+        <Table className="min-w-full">
           <TableHeader>
             <TableRow className="bg-muted/50 hover:bg-muted/50">
               <TableHead className="w-[250px]">Cliente</TableHead>
@@ -1216,6 +1762,7 @@ export const ClientsView = () => {
             )}
           </TableBody>
         </Table>
+        </div>
 
         {/* PAGINATION */}
         {totalFilteredCount > 0 && (
@@ -1317,6 +1864,147 @@ export const ClientsView = () => {
             <Button variant="destructive" onClick={handleConfirmDelete} disabled={isMutating}>
               {isMutating && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
               Eliminar cliente
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal de filtros y orden para móvil */}
+      <Dialog open={isMobileFiltersOpen} onOpenChange={setIsMobileFiltersOpen}>
+        <DialogContent className="max-w-md w-[94vw] rounded-2xl p-5">
+          <DialogHeader>
+            <DialogTitle>Filtrar y ordenar</DialogTitle>
+            <DialogDescription>Ajusta los criterios para encontrar clientes rápidamente.</DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-2">
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-muted-foreground">Ordenar por</label>
+              <Select
+                value={sortOrder}
+                onValueChange={(v: 'newest' | 'oldest' | 'name') => {
+                  setSortOrder(v);
+                  setCurrentPage(1);
+                }}
+              >
+                <SelectTrigger className="h-11">
+                  <SelectValue placeholder="Ordenar por" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="newest">Más recientes</SelectItem>
+                  <SelectItem value="oldest">Más antiguos</SelectItem>
+                  <SelectItem value="name">Nombre (A-Z)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-muted-foreground">Estado de servicio</label>
+              <Select
+                value={statusFilter}
+                onValueChange={(v: string) => {
+                  setStatusFilter(v);
+                  setCurrentPage(1);
+                }}
+              >
+                <SelectTrigger className="h-11">
+                  <SelectValue placeholder="Todos los estados" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Todos los estados</SelectItem>
+                  {statusFilterOptions.map((s) => (
+                    <SelectItem key={s} value={s} displayLabel={getStatusLabel(s)}>
+                      {getStatusLabel(s)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            {advisorFilterOptions.length > 0 && (
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-muted-foreground">Asesor asignado</label>
+                <Select
+                  value={advisorFilter}
+                  onValueChange={(v: string) => {
+                    setAdvisorFilter(v);
+                    setCurrentPage(1);
+                  }}
+                >
+                  <SelectTrigger className="h-11">
+                    <SelectValue placeholder="Todos los asesores" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">Todos los asesores</SelectItem>
+                    {advisorFilterOptions.map((name) => (
+                      <SelectItem key={name} value={name}>
+                        {name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-muted-foreground">Estado de pago</label>
+              <Select
+                value={debtFilter}
+                onValueChange={(v: 'all' | 'debtors' | 'current') => {
+                  setDebtFilter(v);
+                  setCurrentPage(1);
+                }}
+              >
+                <SelectTrigger className="h-11">
+                  <SelectValue placeholder="Todos" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Todos</SelectItem>
+                  <SelectItem value="debtors">Con deuda</SelectItem>
+                  <SelectItem value="current">Al día</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            {availableServices.length > 0 && (
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-muted-foreground">Servicio específico</label>
+                <Select
+                  value={serviceFilter}
+                  onValueChange={(v: string) => {
+                    setServiceFilter(v);
+                    setCurrentPage(1);
+                  }}
+                >
+                  <SelectTrigger className="h-11">
+                    <SelectValue placeholder="Todos los servicios" />
+                  </SelectTrigger>
+                  <SelectContent searchable searchPlaceholder="Buscar servicio...">
+                    <SelectItem value="all">Todos los servicios</SelectItem>
+                    {availableServices.map((s) => (
+                      <SelectItem key={s.id} value={s.id} displayLabel={s.name}>
+                        {s.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+          </div>
+
+          <DialogFooter className="flex-row gap-2 pt-2">
+            <Button
+              variant="outline"
+              className="flex-1 h-11"
+              onClick={() => {
+                clearFilters();
+                setIsMobileFiltersOpen(false);
+              }}
+            >
+              Limpiar
+            </Button>
+            <Button className="flex-1 h-11" onClick={() => setIsMobileFiltersOpen(false)}>
+              Ver resultados
             </Button>
           </DialogFooter>
         </DialogContent>
