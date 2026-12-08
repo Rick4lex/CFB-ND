@@ -4,6 +4,7 @@ import type {
   CatalogService,
   Category,
   Client,
+  ClientStatusConfig,
   CodeFakerApp,
   CotizadorProfile,
   Entity,
@@ -83,6 +84,8 @@ export interface GlobalConfigPayload {
   };
   autoCreateYearShard?: boolean;
   servicesCatalog?: Array<{ id: string; name: string; price: number; active: boolean }>;
+  clientStatuses?: ClientStatusConfig[];
+  entityTypes?: string[];
   [key: string]: unknown;
 }
 

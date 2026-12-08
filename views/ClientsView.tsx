@@ -21,6 +21,8 @@ import {
   SlidersHorizontal,
   MoreVertical,
   Calendar,
+  Eye,
+  Tag,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import Papa from 'papaparse';
@@ -57,54 +59,20 @@ import {
   DialogTitle,
 } from '../components/ui/Shared';
 import { EntityManagerDialog, AdvisorManagerDialog, ClientFormDialog, ClientCredentialsDialog } from '../components/features/Dialogs';
+import { ClientStatusManagerDialog } from '../components/features/ClientStatusManagerDialog';
 import { ClientProfileSheet } from '../components/features/ClientProfileSheet';
 import { QuickImportDialog } from '../components/features/QuickImportDialog';
 import { Client, Advisor, Entity, ClientWithMultiple } from '../lib/types';
-import { serviceStatuses } from '../lib/constants';
-import { CLIENT_STATUS_META, CLIENT_STATUS, CLIENT_CSV_COLUMNS } from '../lib/crm-states';
+import {
+  CLIENT_STATUS,
+  CLIENT_CSV_COLUMNS,
+  getClientStatusBadgeVariant,
+  getClientStatusLabel,
+} from '../lib/crm-states';
 import { useToast } from '../hooks/use-toast';
 import { normalizeString, formatCurrency } from '../lib/utils';
 
 const ITEMS_PER_PAGE = 20;
-
-const getStatusBadgeVariant = (status: string) => {
-  const meta = CLIENT_STATUS_META[status];
-  if (meta) {
-    switch (meta.color) {
-      case 'green':
-      case 'teal':
-        return 'success';
-      case 'amber':
-        return 'warning';
-      case 'red':
-      case 'coral':
-        return 'destructive';
-      case 'blue':
-        return 'info';
-      case 'purple':
-        return 'default';
-      default:
-        return 'secondary';
-    }
-  }
-
-  switch (status.toLowerCase()) {
-    case 'activo':
-      return 'success';
-    case 'en trámite':
-      return 'info';
-    case 'mora':
-      return 'destructive';
-    case 'documentación pendiente':
-      return 'warning';
-    case 'retirado':
-      return 'secondary';
-    default:
-      return 'secondary';
-  }
-};
-
-const getStatusLabel = (status: string) => CLIENT_STATUS_META[status]?.label || status;
 
 const isCurrentMonthEntry = (entryDate?: string): boolean => {
   if (!entryDate) return false;
@@ -139,6 +107,7 @@ export const ClientsView = () => {
     clientsLite,
     advisors,
     entities,
+    clientStatuses,
     transactions,
     catalogServices,
     authSession,
@@ -169,6 +138,7 @@ export const ClientsView = () => {
 
   const [isAdvisorModalOpen, setIsAdvisorModalOpen] = useState(false);
   const [isEntityModalOpen, setIsEntityModalOpen] = useState(false);
+  const [isStatusManagerOpen, setIsStatusManagerOpen] = useState(false);
   const [isCredentialsModalOpen, setIsCredentialsModalOpen] = useState(false);
   const [credentialsClient, setCredentialsClient] = useState<Client | null>(null);
   const [isLoadingCredentials, setIsLoadingCredentials] = useState(false);
@@ -260,16 +230,33 @@ export const ClientsView = () => {
     fetchClientsFromServer();
   }, [fetchClientsFromServer]);
 
-  // Opciones dinámicas de filtros (combinando catálogos + facetas reales de Sheets)
+  const getStatusLabel = useCallback(
+    (status: string) => getClientStatusLabel(status, clientStatuses),
+    [clientStatuses]
+  );
+
+  const getStatusBadgeVariant = useCallback(
+    (status: string) => getClientStatusBadgeVariant(status, clientStatuses),
+    [clientStatuses]
+  );
+
+  // Opciones dinámicas de filtros (combinando estados personalizados + facetas reales de Sheets)
   const statusFilterOptions = useMemo(() => {
-    const set = new Set<string>(serviceStatuses);
+    const set = new Set<string>();
+    clientStatuses
+      .filter((s) => s.active !== false)
+      .forEach((s) => set.add(s.key));
     if (serverData?.facets?.byStatus) {
       Object.keys(serverData.facets.byStatus).forEach((s) => {
         if (s && s !== 'Sin estado') set.add(s);
       });
+    } else {
+      localClients.forEach((c) => {
+        if (c.serviceStatus) set.add(c.serviceStatus);
+      });
     }
     return Array.from(set);
-  }, [serverData]);
+  }, [clientStatuses, serverData, localClients]);
 
   const advisorFilterOptions = useMemo(() => {
     const set = new Set<string>(advisors.map((a) => a.name).filter(Boolean));
@@ -627,12 +614,13 @@ export const ClientsView = () => {
   };
 
   const getStatusKeyFromLabel = (label: string) => {
-    const entry = Object.entries(CLIENT_STATUS_META).find(
-      ([key, meta]) => meta.label.toLowerCase() === label.toLowerCase() || key.toLowerCase() === label.toLowerCase()
+    const cleaned = label.trim();
+    const lower = cleaned.toLowerCase();
+    const matched = clientStatuses.find(
+      (s) => s.label.toLowerCase() === lower || s.key.toLowerCase() === lower
     );
-    if (entry) return entry[0];
+    if (matched) return matched.key;
 
-    const lower = label.toLowerCase();
     if (lower === 'contacto inicial') return CLIENT_STATUS.INITIAL_CONTACT;
     if (lower === 'prospecto') return CLIENT_STATUS.PROSPECT;
     if (lower === 'activo' || lower === 'activo - al día' || lower === 'activo — al día')
@@ -642,7 +630,7 @@ export const ClientsView = () => {
     if (lower === 'retirado') return CLIENT_STATUS.CHURNED;
     if (lower.includes('trámite') || lower.includes('pendiente')) return CLIENT_STATUS.INITIAL_CONTACT;
 
-    return CLIENT_STATUS.INITIAL_CONTACT;
+    return cleaned || CLIENT_STATUS.INITIAL_CONTACT;
   };
 
   const processCSVData = (csvText: string) => {
@@ -964,8 +952,13 @@ export const ClientsView = () => {
                   <UserCog className="mr-2 h-4 w-4" /> Gestionar Asesores
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={() => setIsEntityModalOpen(true)} className="cursor-pointer">
-                  <Building className="mr-2 h-4 w-4" /> Gestionar Entidades
+                  <Building className="mr-2 h-4 w-4" /> Entidades y Tipos
                 </DropdownMenuItem>
+                {canWrite && (
+                  <DropdownMenuItem onClick={() => setIsStatusManagerOpen(true)} className="cursor-pointer">
+                    <Tag className="mr-2 h-4 w-4" /> Gestionar Estados
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuItem onClick={handleExportCSV} className="cursor-pointer">
                   <Download className="mr-2 h-4 w-4" /> Exportar CSV
                 </DropdownMenuItem>
@@ -1005,6 +998,11 @@ export const ClientsView = () => {
             <Button variant="outline" onClick={() => setIsEntityModalOpen(true)}>
               <Building className="mr-2 h-4 w-4" /> Entidades
             </Button>
+            {canWrite && (
+              <Button variant="outline" onClick={() => setIsStatusManagerOpen(true)}>
+                <Tag className="mr-2 h-4 w-4" /> Estados
+              </Button>
+            )}
 
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -1540,8 +1538,7 @@ export const ClientsView = () => {
             displayedClients.map((c) => (
               <div
                 key={c.id}
-                onClick={() => handleOpenProfile(c)}
-                className="px-3.5 py-3 flex items-center justify-between gap-2.5 active:bg-muted/50 transition-colors cursor-pointer"
+                className="px-3.5 py-3 flex items-center justify-between gap-2 transition-colors"
               >
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex items-center justify-between gap-2">
@@ -1573,7 +1570,17 @@ export const ClientsView = () => {
                   </div>
                 </div>
 
-                <div className="shrink-0" onClick={(e) => e.stopPropagation()}>
+                <div className="shrink-0 flex items-center gap-0.5">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-10 w-10 text-muted-foreground hover:text-primary"
+                    onClick={() => handleOpenProfile(c)}
+                    title="Ver Perfil"
+                    aria-label={`Ver perfil de ${c.fullName}`}
+                  >
+                    <Eye className="h-4 w-4" />
+                  </Button>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button
@@ -1586,6 +1593,9 @@ export const ClientsView = () => {
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="w-48">
+                      <DropdownMenuItem onClick={() => handleOpenProfile(c)} className="cursor-pointer">
+                        <Eye className="mr-2 h-4 w-4" /> Ver Perfil
+                      </DropdownMenuItem>
                       <DropdownMenuItem onClick={() => handleShowCredentials(c)} className="cursor-pointer">
                         <KeyRound className="mr-2 h-4 w-4" /> Ver Accesos
                       </DropdownMenuItem>
@@ -1652,12 +1662,11 @@ export const ClientsView = () => {
               displayedClients.map((c) => (
                 <TableRow
                   key={c.id}
-                  className="group hover:bg-muted/30 transition-colors duration-200 cursor-pointer"
-                  onClick={() => handleOpenProfile(c)}
+                  className="group hover:bg-muted/30 transition-colors duration-200"
                 >
                   <TableCell className="font-medium">
                     <div className="flex flex-col">
-                      <span className="text-base font-semibold group-hover:text-primary transition-colors">
+                      <span className="text-base font-semibold">
                         {c.fullName || 'Sin nombre registrado'}
                       </span>
                       {(c.whatsapp || c.phone) && (
@@ -1699,10 +1708,17 @@ export const ClientsView = () => {
                     {c.entryDate || '—'}
                   </TableCell>
                   <TableCell className="text-right">
-                    <div
-                      className="flex justify-end gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
-                      onClick={(e) => e.stopPropagation()}
-                    >
+                    <div className="flex justify-end gap-1 opacity-85 group-hover:opacity-100 transition-opacity">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 hover:text-primary hover:bg-primary/10"
+                        onClick={() => handleOpenProfile(c)}
+                        title="Ver Perfil"
+                        aria-label={`Ver perfil de ${c.fullName}`}
+                      >
+                        <Eye className="h-4 w-4" />
+                      </Button>
                       <Button
                         variant="ghost"
                         size="icon"
@@ -1838,6 +1854,11 @@ export const ClientsView = () => {
         onOpenChange={setIsEntityModalOpen}
         onSave={handleSaveEntities}
         allEntities={entities}
+      />
+      <ClientStatusManagerDialog
+        isOpen={isStatusManagerOpen}
+        onOpenChange={setIsStatusManagerOpen}
+        usageCounts={serverData?.facets?.byStatus}
       />
       <ClientCredentialsDialog
         isOpen={isCredentialsModalOpen}

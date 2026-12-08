@@ -10,6 +10,9 @@
  *   group   → agrupa estados en la UI (pipeline / financiero / cierre)
  */
 
+import type { ClientStatusColor, ClientStatusConfig, ClientStatusGroup } from './types';
+import { DEFAULT_ENTITY_TYPES } from './constants';
+
 // ─────────────────────────────────────────────────────────
 // 👥  ESTADOS DE CLIENTE  (serviceStatus)
 // ─────────────────────────────────────────────────────────
@@ -103,6 +106,174 @@ export const CLIENT_STATUS_META: Record<string, any> = {
   [CLIENT_STATUS.CHURNED]: {
     label: 'Perdido / Churn', color: 'red', group: 'cierre', auto: false,
   },
+};
+
+export const CLIENT_STATUS_COLOR_OPTIONS: Array<{
+  value: ClientStatusColor;
+  label: string;
+  badgeVariant: 'default' | 'secondary' | 'destructive' | 'success' | 'warning' | 'info' | 'gray';
+  dotClass: string;
+}> = [
+  { value: 'green', label: 'Verde (Activo)', badgeVariant: 'success', dotClass: 'bg-emerald-500' },
+  { value: 'teal', label: 'Turquesa', badgeVariant: 'success', dotClass: 'bg-teal-500' },
+  { value: 'blue', label: 'Azul (En proceso)', badgeVariant: 'info', dotClass: 'bg-blue-500' },
+  { value: 'amber', label: 'Ámbar (Pendiente / Alerta)', badgeVariant: 'warning', dotClass: 'bg-amber-500' },
+  { value: 'coral', label: 'Naranja / Riesgo', badgeVariant: 'destructive', dotClass: 'bg-orange-500' },
+  { value: 'red', label: 'Rojo (Suspendido / Baja)', badgeVariant: 'destructive', dotClass: 'bg-rose-500' },
+  { value: 'purple', label: 'Morado (VIP / Especial)', badgeVariant: 'default', dotClass: 'bg-purple-500' },
+  { value: 'pink', label: 'Rosa (Referido)', badgeVariant: 'secondary', dotClass: 'bg-pink-500' },
+  { value: 'gray', label: 'Gris (Neutro)', badgeVariant: 'gray', dotClass: 'bg-slate-500' },
+];
+
+export const CLIENT_STATUS_GROUP_OPTIONS: Array<{ value: ClientStatusGroup; label: string }> = [
+  { value: 'pipeline', label: 'Pipeline' },
+  { value: 'activo', label: 'Activo' },
+  { value: 'cierre', label: 'Cierre / Salida' },
+  { value: 'custom', label: 'Personalizado' },
+];
+
+const VALID_STATUS_COLORS = new Set<ClientStatusColor>(CLIENT_STATUS_COLOR_OPTIONS.map((c) => c.value));
+const VALID_STATUS_GROUPS = new Set<ClientStatusGroup>(CLIENT_STATUS_GROUP_OPTIONS.map((g) => g.value));
+
+export const DEFAULT_CLIENT_STATUS_CONFIGS: ClientStatusConfig[] = Object.entries(CLIENT_STATUS_META).map(
+  ([key, meta]) => ({
+    key,
+    label: meta.label,
+    color: (VALID_STATUS_COLORS.has(meta.color) ? meta.color : 'gray') as ClientStatusColor,
+    group: (VALID_STATUS_GROUPS.has(meta.group) ? meta.group : 'custom') as ClientStatusGroup,
+    active: true,
+  })
+);
+
+export const slugifyStatusKey = (label: string, existingKeys: string[] = []): string => {
+  const base = label
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40) || 'estado';
+
+  const used = new Set(existingKeys.map((k) => k.toLowerCase()));
+  if (!used.has(base)) return base;
+
+  let suffix = 2;
+  while (used.has(`${base}_${suffix}`)) {
+    suffix += 1;
+  }
+  return `${base}_${suffix}`;
+};
+
+export const sanitizeClientStatuses = (raw: unknown): ClientStatusConfig[] => {
+  if (!Array.isArray(raw)) return [...DEFAULT_CLIENT_STATUS_CONFIGS];
+
+  const seen = new Set<string>();
+  const cleaned: ClientStatusConfig[] = [];
+
+  raw.forEach((item) => {
+    if (!item || typeof item !== 'object') return;
+    const obj = item as Partial<ClientStatusConfig>;
+    const key = String(obj.key || '').trim();
+    const label = String(obj.label || '').trim();
+    if (!key || !label || seen.has(key)) return;
+    seen.add(key);
+
+    const color = VALID_STATUS_COLORS.has(obj.color as ClientStatusColor)
+      ? (obj.color as ClientStatusColor)
+      : 'gray';
+    const group = VALID_STATUS_GROUPS.has(obj.group as ClientStatusGroup)
+      ? (obj.group as ClientStatusGroup)
+      : 'custom';
+
+    cleaned.push({
+      key,
+      label,
+      color,
+      group,
+      active: obj.active !== false,
+    });
+  });
+
+  return cleaned.length > 0 ? cleaned : [...DEFAULT_CLIENT_STATUS_CONFIGS];
+};
+
+export const normalizeEntityTypeName = (value: string): string =>
+  String(value || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase();
+
+export const sanitizeEntityTypes = (raw: unknown): string[] => {
+  if (!Array.isArray(raw)) return [...DEFAULT_ENTITY_TYPES];
+
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+
+  raw.forEach((entry) => {
+    const normalized = normalizeEntityTypeName(String(entry || ''));
+    if (!normalized || seen.has(normalized)) return;
+    seen.add(normalized);
+    cleaned.push(normalized);
+  });
+
+  return cleaned.length > 0 ? cleaned : [...DEFAULT_ENTITY_TYPES];
+};
+
+export const getClientStatusConfig = (
+  statusKey: string,
+  statuses?: ClientStatusConfig[]
+): ClientStatusConfig | undefined => {
+  if (!statusKey) return undefined;
+  const list = statuses && statuses.length > 0 ? statuses : DEFAULT_CLIENT_STATUS_CONFIGS;
+  const exact = list.find((s) => s.key === statusKey);
+  if (exact) return exact;
+  const lower = statusKey.toLowerCase();
+  const byLabel = list.find((s) => s.label.toLowerCase() === lower || s.key.toLowerCase() === lower);
+  if (byLabel) return byLabel;
+
+  const fallbackMeta = CLIENT_STATUS_META[statusKey];
+  if (fallbackMeta) {
+    return {
+      key: statusKey,
+      label: fallbackMeta.label,
+      color: fallbackMeta.color || 'gray',
+      group: fallbackMeta.group || 'custom',
+      active: true,
+    };
+  }
+  return undefined;
+};
+
+export const getClientStatusLabel = (statusKey: string, statuses?: ClientStatusConfig[]): string => {
+  const cfg = getClientStatusConfig(statusKey, statuses);
+  return cfg?.label || statusKey || 'Sin estado';
+};
+
+export const getClientStatusBadgeVariant = (
+  statusKey: string,
+  statuses?: ClientStatusConfig[]
+): 'default' | 'secondary' | 'destructive' | 'success' | 'warning' | 'info' | 'gray' => {
+  const cfg = getClientStatusConfig(statusKey, statuses);
+  if (cfg) {
+    const colorMeta = CLIENT_STATUS_COLOR_OPTIONS.find((c) => c.value === cfg.color);
+    if (colorMeta) return colorMeta.badgeVariant;
+  }
+
+  switch (String(statusKey || '').toLowerCase()) {
+    case 'activo':
+      return 'success';
+    case 'en trámite':
+      return 'info';
+    case 'mora':
+    case 'suspendido':
+      return 'destructive';
+    case 'documentación pendiente':
+      return 'warning';
+    case 'retirado':
+      return 'secondary';
+    default:
+      return 'secondary';
+  }
 };
 
 // ─────────────────────────────────────────────────────────

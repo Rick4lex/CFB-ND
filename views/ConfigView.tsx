@@ -9,15 +9,21 @@ import {
     Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
     Textarea, Label
 } from '../components/ui/Shared';
-import { Save, Download, Upload, PlusCircle, Trash2, Database, LifeBuoy, ShieldAlert, Code, Wallet, Activity, ClipboardCheck, Copy, Table2, Loader2 } from 'lucide-react';
+import { Save, Download, Upload, PlusCircle, Trash2, Database, LifeBuoy, ShieldAlert, Code, Wallet, Activity, ClipboardCheck, Copy, Table2, Loader2, Tag, Building } from 'lucide-react';
 import { useToast } from '../hooks/use-toast';
 import { SheetsDatabaseTab } from '../components/features/SheetsDatabaseTab';
+import { ClientStatusManagerDialog } from '../components/features/ClientStatusManagerDialog';
+import { EntityManagerDialog } from '../components/features/Dialogs';
+import type { Entity } from '../lib/types';
 
 export const ConfigView = () => {
     const { 
         catalogServices, setCatalogServices,
         accounts, setAccounts,
         categories, setCategories,
+        entities, setEntities,
+        entityTypes,
+        clientStatuses,
         isAuthenticated,
         saveMasterCollectionToGas,
     } = useAppStore();
@@ -33,6 +39,8 @@ export const ConfigView = () => {
     const [isSavingServices, setIsSavingServices] = useState(false);
     const [isSavingQuickData, setIsSavingQuickData] = useState(false);
     const [pendingRestoreData, setPendingRestoreData] = useState<any | null>(null);
+    const [isStatusManagerOpen, setIsStatusManagerOpen] = useState(false);
+    const [isEntityManagerOpen, setIsEntityManagerOpen] = useState(false);
 
     // Local state for edits
     const [tempServices, setTempServices] = useState<CatalogService[]>(catalogServices || []);
@@ -105,6 +113,8 @@ export const ConfigView = () => {
                 clients: state.clients,
                 advisors: state.advisors,
                 entities: state.entities,
+                entityTypes: state.entityTypes,
+                clientStatuses: state.clientStatuses,
                 config: state.config,
                 cotizadorProfiles: state.cotizadorProfiles,
                 brandingElements: state.brandingElements,
@@ -164,6 +174,8 @@ export const ConfigView = () => {
         if (pendingRestoreData.clients) store.setClients(pendingRestoreData.clients);
         if (pendingRestoreData.advisors) store.setAdvisors(pendingRestoreData.advisors);
         if (pendingRestoreData.entities) store.setEntities(pendingRestoreData.entities);
+        if (pendingRestoreData.entityTypes) store.setEntityTypes(pendingRestoreData.entityTypes);
+        if (pendingRestoreData.clientStatuses) store.setClientStatuses(pendingRestoreData.clientStatuses);
         if (pendingRestoreData.config) store.setConfig(pendingRestoreData.config);
         if (pendingRestoreData.cotizadorProfiles) store.setCotizadorProfiles(pendingRestoreData.cotizadorProfiles);
         if (pendingRestoreData.brandingElements) store.setBrandingElements(pendingRestoreData.brandingElements);
@@ -204,6 +216,24 @@ export const ConfigView = () => {
             toast({ variant: "destructive", title: "Error al importar", description: e instanceof Error ? e.message : "Verifica el formato del texto pegado." });
         } finally {
             setIsSavingQuickData(false);
+        }
+    };
+
+    const handleSaveEntitiesFromConfig = async (newEntities: Entity[]) => {
+        setEntities(newEntities);
+        if (isAuthenticated) {
+            try {
+                await saveMasterCollectionToGas('entities', newEntities);
+                toast({ title: 'Entidades sincronizadas', description: 'Cambios guardados en Google Sheets.' });
+            } catch (err) {
+                toast({
+                    variant: 'destructive',
+                    title: 'Error sincronizando entidades',
+                    description: err instanceof Error ? err.message : 'Guardado solo localmente.',
+                });
+            }
+        } else {
+            toast({ title: 'Entidades actualizadas', description: 'La lista de entidades ha sido guardada.' });
         }
     };
 
@@ -326,7 +356,43 @@ export const ConfigView = () => {
                     )}
 
                     {activeTab === 'maestros' && (
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-8 animate-in fade-in slide-in-from-top-2 duration-500">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 animate-in fade-in slide-in-from-top-2 duration-500">
+                             <Card className="border-primary/20 shadow-lg relative overflow-hidden">
+                                <CardHeader className="pb-4">
+                                    <div className="flex justify-between items-center">
+                                        <CardTitle className="text-xl">Estados de Cliente</CardTitle>
+                                        <Tag className="w-6 h-6 text-primary opacity-30" />
+                                    </div>
+                                    <CardDescription>
+                                        {clientStatuses.filter((s) => s.active !== false).length} activos de {clientStatuses.length} configurados.
+                                    </CardDescription>
+                                </CardHeader>
+                                <CardContent className="space-y-4">
+                                     <p className="text-xs text-muted-foreground">Crea, edita colores, ordena u oculta los estados de servicio sincronizados con Google Sheets.</p>
+                                     <Button onClick={() => setIsStatusManagerOpen(true)} className="w-full h-11 rounded-xl" variant="outline">
+                                         <Tag className="w-4 h-4 mr-2" /> Gestionar Estados
+                                     </Button>
+                                </CardContent>
+                             </Card>
+
+                             <Card className="border-amber-500/20 shadow-lg relative overflow-hidden">
+                                <CardHeader className="pb-4">
+                                    <div className="flex justify-between items-center">
+                                        <CardTitle className="text-xl">Entidades y Tipos</CardTitle>
+                                        <Building className="w-6 h-6 text-amber-500 opacity-30" />
+                                    </div>
+                                    <CardDescription>
+                                        {entities.length} entidades · {entityTypes.length} tipos ({entityTypes.slice(0, 3).join(', ')}{entityTypes.length > 3 ? '…' : ''}).
+                                    </CardDescription>
+                                </CardHeader>
+                                <CardContent className="space-y-4">
+                                     <p className="text-xs text-muted-foreground">Personaliza los tipos de entidad (EPS, ARL, OPERADOR PILA, etc.) y administra tu directorio.</p>
+                                     <Button onClick={() => setIsEntityManagerOpen(true)} className="w-full h-11 rounded-xl" variant="outline">
+                                         <Building className="w-4 h-4 mr-2" /> Gestionar Entidades y Tipos
+                                     </Button>
+                                </CardContent>
+                             </Card>
+
                              <Card className="border-emerald-500/20 shadow-lg relative overflow-hidden">
                                 <CardHeader className="pb-4">
                                     <div className="flex justify-between items-center">
@@ -337,7 +403,7 @@ export const ConfigView = () => {
                                 </CardHeader>
                                 <CardContent className="space-y-4">
                                      <p className="text-xs text-muted-foreground">Útil para transferir la jerarquía de clasificación financiera entre dispositivos de forma aislada.</p>
-                                     <Button onClick={() => openQuickDataTransfer('categories')} className="w-full h-12 rounded-xl" variant="outline">
+                                     <Button onClick={() => openQuickDataTransfer('categories')} className="w-full h-11 rounded-xl" variant="outline">
                                          <ClipboardCheck className="w-4 h-4 mr-2" /> Transferencia Rápida
                                      </Button>
                                 </CardContent>
@@ -353,7 +419,7 @@ export const ConfigView = () => {
                                 </CardHeader>
                                 <CardContent className="space-y-4">
                                      <p className="text-xs text-muted-foreground">Transfiere tus bancos, billeteras digitales y cajas menores con sus balances actuales.</p>
-                                     <Button onClick={() => openQuickDataTransfer('accounts')} className="w-full h-12 rounded-xl" variant="outline">
+                                     <Button onClick={() => openQuickDataTransfer('accounts')} className="w-full h-11 rounded-xl" variant="outline">
                                          <ClipboardCheck className="w-4 h-4 mr-2" /> Transferencia Rápida
                                      </Button>
                                 </CardContent>
@@ -501,6 +567,17 @@ export const ConfigView = () => {
                         </DialogFooter>
                     </DialogContent>
                 </Dialog>
+                <ClientStatusManagerDialog
+                    isOpen={isStatusManagerOpen}
+                    onOpenChange={setIsStatusManagerOpen}
+                />
+
+                <EntityManagerDialog
+                    isOpen={isEntityManagerOpen}
+                    onOpenChange={setIsEntityManagerOpen}
+                    onSave={handleSaveEntitiesFromConfig}
+                    allEntities={entities}
+                />
             </div>
         </PageLayout>
     );

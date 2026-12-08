@@ -146,13 +146,26 @@ function seedDefaultsIfEmpty_(masterSs, log) {
     log.push('Categorías financieras iniciales sembradas.');
   }
 
-  // Configuración Global base
-  if (readAllObjects_(masterSs, TABS.GLOBAL_CONFIG, { includeDeleted: true }).length === 0) {
-    bulkUpsertObjectRows_(masterSs, TABS.GLOBAL_CONFIG, 'key', [
-      { key: 'financials', valueJson: JSON.stringify({ smlv: 1423500, transportAid: 162000, year: new Date().getFullYear() }), updatedAt: ts },
-      { key: 'autoCreateYearShard', valueJson: JSON.stringify(true), updatedAt: ts }
-    ]);
-    log.push('GlobalConfig inicial sembrado.');
+  // Configuración Global base (siembra solo las claves faltantes de forma idempotente)
+  const existingGlobalRows = readAllObjects_(masterSs, TABS.GLOBAL_CONFIG, { includeDeleted: true });
+  const existingGlobalKeys = {};
+  existingGlobalRows.forEach(function (row) {
+    const k = asString_(row.key);
+    if (k) existingGlobalKeys[k] = true;
+  });
+
+  const defaultGlobalEntries = [
+    { key: 'financials', valueJson: JSON.stringify({ smlv: 1423500, transportAid: 162000, year: new Date().getFullYear() }), updatedAt: ts },
+    { key: 'autoCreateYearShard', valueJson: JSON.stringify(true), updatedAt: ts },
+    { key: 'entityTypes', valueJson: JSON.stringify(getDefaultEntityTypes_()), updatedAt: ts },
+    { key: 'clientStatuses', valueJson: JSON.stringify(getDefaultClientStatuses_()), updatedAt: ts }
+  ].filter(function (entry) {
+    return !existingGlobalKeys[entry.key];
+  });
+
+  if (defaultGlobalEntries.length > 0) {
+    bulkUpsertObjectRows_(masterSs, TABS.GLOBAL_CONFIG, 'key', defaultGlobalEntries);
+    log.push('GlobalConfig actualizado (' + defaultGlobalEntries.map(function (e) { return e.key; }).join(', ') + ').');
   }
 }
 

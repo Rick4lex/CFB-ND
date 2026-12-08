@@ -23,13 +23,18 @@ import {
     entitySchema, advisorManagerSchema
 } from '@/lib/schemas';
 import { 
-    credentialTypes, entityContactDepartments, entityContactTypes, 
-    documentTypes, serviceStatuses, defaultGlobalConfig
+    DEFAULT_ENTITY_TYPES, entityContactDepartments, entityContactTypes, 
+    documentTypes
 } from '@/lib/constants';
 import { useAppStore } from '@/lib/store';
 import { normalizeString, calculateAdvisorCommission } from '@/lib/utils';
 import type { Advisor, Client, Entity, EntityContact, ClientWithMultiple } from '@/lib/types';
-import { CLIENT_STATUS, CLIENT_STATUS_META } from '@/lib/crm-states';
+import {
+    CLIENT_STATUS,
+    getClientStatusLabel,
+    normalizeEntityTypeName,
+    sanitizeEntityTypes,
+} from '@/lib/crm-states';
 
 // --- Helper Components ---
 
@@ -608,7 +613,17 @@ const ContactValue = ({ contact }: { contact: EntityContact }) => {
     )
 };
 
-const EditEntityForm = ({ index, control, setEditingId }: { index: number, control: any, setEditingId: (id: string | null) => void }) => {
+const EditEntityForm = ({
+    index,
+    control,
+    setEditingId,
+    availableEntityTypes,
+}: {
+    index: number;
+    control: any;
+    setEditingId: (id: string | null) => void;
+    availableEntityTypes: string[];
+}) => {
     const { fields: linkFields, append: appendLink, remove: removeLink } = useFieldArray({
         control,
         name: `entities.${index}.links`
@@ -621,22 +636,27 @@ const EditEntityForm = ({ index, control, setEditingId }: { index: number, contr
 
     return (
         <div className="space-y-4">
-             <div className="grid grid-cols-2 gap-4">
+             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <FormField name={`entities.${index}.name`} control={control} render={({ field }: any) => (
                     <FormItem><FormLabel>Nombre Entidad</FormLabel><FormControl><Input {...field} /></FormControl><FormMessage /></FormItem>
                 )} />
-                <FormField name={`entities.${index}.type`} control={control} render={({ field }: any) => (
-                    <FormItem>
-                        <FormLabel>Tipo</FormLabel>
-                        <Select onValueChange={field.onChange} defaultValue={field.value}>
-                            <FormControl><SelectTrigger><SelectValue /></SelectTrigger></FormControl>
-                            <SelectContent>
-                                {['EPS', 'ARL', 'CAJA', 'PENSION', 'CESANTIAS', 'OTRO'].map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}
-                            </SelectContent>
-                        </Select>
-                        <FormMessage />
-                    </FormItem>
-                )} />
+                <FormField name={`entities.${index}.type`} control={control} render={({ field }: any) => {
+                    const options = field.value && !availableEntityTypes.includes(field.value)
+                        ? [...availableEntityTypes, field.value]
+                        : availableEntityTypes;
+                    return (
+                        <FormItem>
+                            <FormLabel>Tipo</FormLabel>
+                            <Select onValueChange={field.onChange} value={field.value}>
+                                <FormControl><SelectTrigger><SelectValue placeholder="Seleccionar tipo..." /></SelectTrigger></FormControl>
+                                <SelectContent>
+                                    {options.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}
+                                </SelectContent>
+                            </Select>
+                            <FormMessage />
+                        </FormItem>
+                    );
+                }} />
              </div>
              <FormField name={`entities.${index}.code`} control={control} render={({ field }: any) => (
                 <FormItem><FormLabel>Código (Opcional)</FormLabel><FormControl><Input {...field} placeholder="EPS001" /></FormControl><FormMessage /></FormItem>
@@ -762,8 +782,15 @@ interface EntityManagerDialogProps {
 
 export function EntityManagerDialog({ isOpen, onOpenChange, onSave, allEntities }: EntityManagerDialogProps) {
   const { toast } = useToast();
+  const { entityTypes: storedEntityTypes, saveEntityTypesToGas, isAuthenticated } = useAppStore();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'cards' | 'list'>('cards');
+  const [activeSection, setActiveSection] = useState<'entities' | 'types'>('entities');
+  const [draftEntityTypes, setDraftEntityTypes] = useState<string[]>([]);
+  const [newTypeName, setNewTypeName] = useState('');
+  const [editingTypeOld, setEditingTypeOld] = useState<string | null>(null);
+  const [editingTypeValue, setEditingTypeValue] = useState('');
+  const [isSavingAll, setIsSavingAll] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const form = useForm<{ entities: Entity[] }>({
@@ -771,7 +798,8 @@ export function EntityManagerDialog({ isOpen, onOpenChange, onSave, allEntities 
     defaultValues: { entities: [] },
   });
 
-  const { control, reset, getValues } = form;
+  const { control, reset, getValues, watch } = form;
+  const watchedEntities = watch('entities') || [];
 
   const { fields, append, remove } = useFieldArray({
     control,
@@ -781,15 +809,135 @@ export function EntityManagerDialog({ isOpen, onOpenChange, onSave, allEntities 
   useEffect(() => {
     if (isOpen) {
       reset({ entities: allEntities });
+      const mergedTypes = sanitizeEntityTypes([
+        ...storedEntityTypes,
+        ...allEntities.map((e) => e.type).filter(Boolean),
+      ]);
+      setDraftEntityTypes(mergedTypes);
       setEditingId(null);
+      setActiveSection('entities');
+      setNewTypeName('');
+      setEditingTypeOld(null);
+      setEditingTypeValue('');
     }
-  }, [allEntities, isOpen, reset]);
+  }, [allEntities, storedEntityTypes, isOpen, reset]);
 
-  const handleDirectSave = () => {
-    const data = getValues();
-    onSave(data.entities);
-    toast({ title: 'Entidades actualizadas', description: 'La lista de entidades ha sido guardada.' });
-    onOpenChange(false);
+  const entityCountByType = useMemo(() => {
+    const map: Record<string, number> = {};
+    watchedEntities.forEach((ent) => {
+      const normalized = normalizeEntityTypeName(ent?.type || '');
+      if (normalized) map[normalized] = (map[normalized] || 0) + 1;
+    });
+    return map;
+  }, [watchedEntities]);
+
+  const handleAddEntityType = () => {
+    const normalized = normalizeEntityTypeName(newTypeName);
+    if (!normalized) {
+      toast({ variant: 'destructive', title: 'Nombre requerido', description: 'Ingresa el nombre del tipo de entidad.' });
+      return;
+    }
+    if (draftEntityTypes.includes(normalized)) {
+      toast({ variant: 'destructive', title: 'Tipo duplicado', description: `El tipo "${normalized}" ya existe.` });
+      return;
+    }
+    setDraftEntityTypes((prev) => [...prev, normalized]);
+    setNewTypeName('');
+  };
+
+  const handleStartRenameType = (typeName: string) => {
+    setEditingTypeOld(typeName);
+    setEditingTypeValue(typeName);
+  };
+
+  const handleConfirmRenameType = () => {
+    if (!editingTypeOld) return;
+    const nextName = normalizeEntityTypeName(editingTypeValue);
+    if (!nextName) {
+      toast({ variant: 'destructive', title: 'Nombre inválido', description: 'El tipo no puede quedar vacío.' });
+      return;
+    }
+    if (nextName !== editingTypeOld && draftEntityTypes.includes(nextName)) {
+      toast({ variant: 'destructive', title: 'Tipo duplicado', description: `Ya existe un tipo llamado "${nextName}".` });
+      return;
+    }
+
+    setDraftEntityTypes((prev) => prev.map((t) => (t === editingTypeOld ? nextName : t)));
+
+    // Renombrar en cascada todas las entidades que usaban el tipo anterior
+    const currentEntities = getValues().entities || [];
+    let updatedEntitiesCount = 0;
+    const updatedEntities = currentEntities.map((ent) => {
+      if (normalizeEntityTypeName(ent.type) === editingTypeOld) {
+        updatedEntitiesCount += 1;
+        return { ...ent, type: nextName };
+      }
+      return ent;
+    });
+    if (updatedEntitiesCount > 0) {
+      reset({ entities: updatedEntities });
+    }
+
+    setEditingTypeOld(null);
+    setEditingTypeValue('');
+    toast({
+      title: 'Tipo actualizado',
+      description:
+        updatedEntitiesCount > 0
+          ? `Renombrado a "${nextName}" y aplicado a ${updatedEntitiesCount} entidad(es).`
+          : `Renombrado a "${nextName}".`,
+    });
+  };
+
+  const handleDeleteEntityType = (typeName: string) => {
+    if (draftEntityTypes.length <= 1) {
+      toast({ variant: 'destructive', title: 'No permitido', description: 'Debe existir al menos un tipo de entidad.' });
+      return;
+    }
+    const usedCount = entityCountByType[typeName] || 0;
+    if (usedCount > 0) {
+      toast({
+        variant: 'destructive',
+        title: 'Tipo en uso',
+        description: `${usedCount} entidad(es) usan "${typeName}". Renómbralo o cambia el tipo de esas entidades antes de eliminarlo.`,
+      });
+      return;
+    }
+    setDraftEntityTypes((prev) => prev.filter((t) => t !== typeName));
+  };
+
+  const handleResetDefaultTypes = () => {
+    const usedTypes = Object.keys(entityCountByType).filter((t) => (entityCountByType[t] || 0) > 0);
+    setDraftEntityTypes(sanitizeEntityTypes([...DEFAULT_ENTITY_TYPES, ...usedTypes]));
+    toast({
+      title: 'Tipos predeterminados restaurados',
+      description: 'Se conservaron los tipos actualmente usados por tus entidades.',
+    });
+  };
+
+  const handleDirectSave = async () => {
+    setIsSavingAll(true);
+    try {
+      const data = getValues();
+      const cleanedTypes = sanitizeEntityTypes(draftEntityTypes);
+      const typesChanged =
+        cleanedTypes.length !== storedEntityTypes.length ||
+        cleanedTypes.some((t, idx) => storedEntityTypes[idx] !== t);
+
+      if (typesChanged) {
+        await saveEntityTypesToGas(cleanedTypes);
+      }
+      await Promise.resolve(onSave(data.entities));
+      onOpenChange(false);
+    } catch (err) {
+      toast({
+        variant: 'destructive',
+        title: 'Error al guardar',
+        description: err instanceof Error ? err.message : 'No se pudieron sincronizar los tipos de entidad.',
+      });
+    } finally {
+      setIsSavingAll(false);
+    }
   };
   
   const handleAddNew = () => {
@@ -797,11 +945,12 @@ export function EntityManagerDialog({ isOpen, onOpenChange, onSave, allEntities 
     append({
       id: newId,
       name: '',
-      type: 'EPS',
+      type: draftEntityTypes[0] || 'EPS',
       code: '',
       links: [],
       contacts: [],
     });
+    setActiveSection('entities');
     setEditingId(newId);
   };
 
@@ -822,8 +971,9 @@ export function EntityManagerDialog({ isOpen, onOpenChange, onSave, allEntities 
       
       const exportObject = {
           type: 'entities_backup',
-          version: '1.0',
+          version: '1.1',
           exportedAt: new Date().toISOString(),
+          entityTypes: draftEntityTypes,
           data: data
       };
 
@@ -855,6 +1005,7 @@ export function EntityManagerDialog({ isOpen, onOpenChange, onSave, allEntities 
 
               const currentEntities = getValues().entities || [];
               const mergedEntities = [...currentEntities];
+              const discoveredTypes: string[] = Array.isArray(parsed.entityTypes) ? parsed.entityTypes : [];
               
               let addedCount = 0;
               let updatedCount = 0;
@@ -862,9 +1013,10 @@ export function EntityManagerDialog({ isOpen, onOpenChange, onSave, allEntities 
               importedData.forEach((row: any) => {
                   if (!row.name) return;
 
-                  // En JSON, links y contacts ya vienen como arrays, no hay que parsear strings
                   const links = Array.isArray(row.links) ? row.links : [];
                   const contacts = Array.isArray(row.contacts) ? row.contacts : [];
+                  const rawType = normalizeEntityTypeName(row.type || 'OTRO');
+                  if (rawType) discoveredTypes.push(rawType);
 
                   const safeName = normalizeString(row.name);
                   const existingIndex = mergedEntities.findIndex(
@@ -874,7 +1026,7 @@ export function EntityManagerDialog({ isOpen, onOpenChange, onSave, allEntities 
                   const newEntity: Entity = {
                       id: row.id || crypto.randomUUID(),
                       name: row.name,
-                      type: row.type || 'EPS',
+                      type: rawType || 'OTRO',
                       code: row.code || '',
                       links: links,
                       contacts: contacts
@@ -894,6 +1046,9 @@ export function EntityManagerDialog({ isOpen, onOpenChange, onSave, allEntities 
               });
 
               reset({ entities: mergedEntities });
+              if (discoveredTypes.length > 0) {
+                  setDraftEntityTypes((prev) => sanitizeEntityTypes([...prev, ...discoveredTypes]));
+              }
               toast({ 
                   title: "Importación JSON Completada", 
                   description: `Se añadieron ${addedCount} y se actualizaron ${updatedCount} entidades.` 
@@ -909,13 +1064,13 @@ export function EntityManagerDialog({ isOpen, onOpenChange, onSave, allEntities 
 
   return (
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-4xl max-h-[90vh]">
+      <DialogContent className="max-w-4xl max-h-[90vh] flex flex-col">
         <DialogHeader>
-           <div className="flex justify-between items-center pr-8">
+           <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2 pr-8">
               <div>
-                <DialogTitle>Gestionar Entidades</DialogTitle>
+                <DialogTitle>Gestionar Entidades y Tipos</DialogTitle>
                 <DialogDescription>
-                    Añade, edita o elimina las entidades del sistema.
+                    Administra el directorio de entidades y personaliza sus tipos sincronizados con Google Sheets.
                 </DialogDescription>
               </div>
               <div className="flex gap-2">
@@ -929,108 +1084,251 @@ export function EntityManagerDialog({ isOpen, onOpenChange, onSave, allEntities 
               </div>
           </div>
         </DialogHeader>
-        <div className="flex justify-between items-center gap-4 py-2">
-            <Button type="button" variant="outline" onClick={handleAddNew} className="h-9">
-                <PlusCircle className="mr-2 h-4 w-4" /> Añadir Nueva Entidad
-            </Button>
+
+        {/* Selector de pestaña: Entidades vs Tipos de Entidad */}
+        <div className="flex flex-wrap items-center justify-between gap-2 py-1 border-b">
             <div className="flex bg-muted p-1 rounded-lg">
-                <Button 
-                    variant={viewMode === 'cards' ? 'secondary' : 'ghost'} 
-                    size="sm" 
-                    className="h-8 rounded-md"
-                    onClick={() => setViewMode('cards')}
+                <Button
+                    type="button"
+                    variant={activeSection === 'entities' ? 'secondary' : 'ghost'}
+                    size="sm"
+                    className="h-8 rounded-md text-xs sm:text-sm"
+                    onClick={() => setActiveSection('entities')}
                 >
-                    <LayoutGrid className="h-4 w-4 mr-2" /> Tarjetas
+                    Entidades ({fields.length})
                 </Button>
-                <Button 
-                    variant={viewMode === 'list' ? 'secondary' : 'ghost'} 
-                    size="sm" 
-                    className="h-8 rounded-md"
-                    onClick={() => setViewMode('list')}
+                <Button
+                    type="button"
+                    variant={activeSection === 'types' ? 'secondary' : 'ghost'}
+                    size="sm"
+                    className="h-8 rounded-md text-xs sm:text-sm"
+                    onClick={() => setActiveSection('types')}
                 >
-                    <List className="h-4 w-4 mr-2" /> Lista
+                    Tipos de Entidad ({draftEntityTypes.length})
                 </Button>
             </div>
-        </div>
-        <Form {...form}>
-          <div className="space-y-4">
-            <ScrollArea className="h-[55vh] p-1 pr-4">
-              {viewMode === 'cards' ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {fields.map((field, index) => {
-                    const isEditing = editingId === field.id;
-                    const currentEntity = getValues(`entities.${index}`);
 
-                    return (
-                      <div key={field.id} className="p-4 border rounded-lg space-y-4 relative bg-card h-fit">
-                        {isEditing ? (
-                          <EditEntityForm index={index} control={control} setEditingId={setEditingId} />
-                        ) : (
-                          <ViewEntityCard entity={currentEntity} onEdit={() => setEditingId(field.id)} onRemove={() => remove(index)} groupedContacts={groupedContacts} />
-                        )}
-                      </div>
-                    )
-                  })}
+            {activeSection === 'entities' && (
+                <div className="flex items-center gap-2">
+                    <Button type="button" variant="outline" onClick={handleAddNew} className="h-9 text-xs sm:text-sm">
+                        <PlusCircle className="mr-1.5 h-4 w-4" /> Nueva Entidad
+                    </Button>
+                    <div className="hidden sm:flex bg-muted p-1 rounded-lg">
+                        <Button 
+                            type="button"
+                            variant={viewMode === 'cards' ? 'secondary' : 'ghost'} 
+                            size="sm" 
+                            className="h-7 rounded-md px-2.5"
+                            onClick={() => setViewMode('cards')}
+                        >
+                            <LayoutGrid className="h-3.5 w-3.5 mr-1.5" /> Tarjetas
+                        </Button>
+                        <Button 
+                            type="button"
+                            variant={viewMode === 'list' ? 'secondary' : 'ghost'} 
+                            size="sm" 
+                            className="h-7 rounded-md px-2.5"
+                            onClick={() => setViewMode('list')}
+                        >
+                            <List className="h-3.5 w-3.5 mr-1.5" /> Lista
+                        </Button>
+                    </div>
                 </div>
-              ) : (
-                <Table>
-                    <TableHeader>
-                        <TableRow>
-                            <TableHead>Entidad</TableHead>
-                            <TableHead>Tipo</TableHead>
-                            <TableHead className="hidden md:table-cell">Recursos</TableHead>
-                            <TableHead className="text-right">Acciones</TableHead>
-                        </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                        {fields.map((field, index) => {
-                            const isEditing = editingId === field.id;
-                            const entity = getValues(`entities.${index}`);
-                            
-                            if (isEditing) {
-                                return (
-                                    <TableRow key={field.id}>
-                                        <TableCell colSpan={4}>
-                                            <div className="p-4 bg-muted/20 rounded-lg">
-                                                <EditEntityForm index={index} control={control} setEditingId={setEditingId} />
-                                            </div>
-                                        </TableCell>
-                                    </TableRow>
-                                );
+            )}
+        </div>
+
+        <Form {...form}>
+          <div className="space-y-4 flex-1 min-h-0 flex flex-col">
+            {activeSection === 'entities' ? (
+              <ScrollArea className="h-[52vh] p-1 pr-4">
+                {viewMode === 'cards' ? (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {fields.map((field, index) => {
+                      const isEditing = editingId === field.id;
+                      const currentEntity = watchedEntities[index] || getValues(`entities.${index}`);
+
+                      return (
+                        <div key={field.id} className="p-4 border rounded-lg space-y-4 relative bg-card h-fit">
+                          {isEditing ? (
+                            <EditEntityForm
+                              index={index}
+                              control={control}
+                              setEditingId={setEditingId}
+                              availableEntityTypes={draftEntityTypes}
+                            />
+                          ) : (
+                            <ViewEntityCard entity={currentEntity} onEdit={() => setEditingId(field.id)} onRemove={() => remove(index)} groupedContacts={groupedContacts} />
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <Table>
+                      <TableHeader>
+                          <TableRow>
+                              <TableHead>Entidad</TableHead>
+                              <TableHead>Tipo</TableHead>
+                              <TableHead className="hidden md:table-cell">Recursos</TableHead>
+                              <TableHead className="text-right">Acciones</TableHead>
+                          </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                          {fields.map((field, index) => {
+                              const isEditing = editingId === field.id;
+                              const entity = watchedEntities[index] || getValues(`entities.${index}`);
+                              
+                              if (isEditing) {
+                                  return (
+                                      <TableRow key={field.id}>
+                                          <TableCell colSpan={4}>
+                                              <div className="p-4 bg-muted/20 rounded-lg">
+                                                  <EditEntityForm
+                                                    index={index}
+                                                    control={control}
+                                                    setEditingId={setEditingId}
+                                                    availableEntityTypes={draftEntityTypes}
+                                                  />
+                                              </div>
+                                          </TableCell>
+                                      </TableRow>
+                                  );
+                              }
+
+                              return (
+                                  <TableRow key={field.id}>
+                                      <TableCell className="font-medium">
+                                          {entity.name || 'Sin nombre'}
+                                          {entity.code && <span className="ml-2 text-xs text-muted-foreground">({entity.code})</span>}
+                                      </TableCell>
+                                      <TableCell><Badge variant="secondary">{entity.type || 'N/A'}</Badge></TableCell>
+                                      <TableCell className="hidden md:table-cell">
+                                          <div className="flex gap-2 text-muted-foreground text-xs">
+                                              <span>{entity.links?.length || 0} enlaces</span>
+                                              <span>•</span>
+                                              <span>{entity.contacts?.length || 0} contactos</span>
+                                          </div>
+                                      </TableCell>
+                                      <TableCell className="text-right">
+                                          <div className="flex justify-end gap-2">
+                                              <Button type="button" variant="ghost" size="icon" className="h-8 w-8" onClick={() => setEditingId(field.id)}><Edit className="h-4 w-4"/></Button>
+                                              <Button type="button" variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => remove(index)}><Trash2 className="h-4 w-4"/></Button>
+                                          </div>
+                                      </TableCell>
+                                  </TableRow>
+                              );
+                          })}
+                      </TableBody>
+                  </Table>
+                )}
+              </ScrollArea>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex flex-col sm:flex-row gap-2">
+                    <Input
+                        value={newTypeName}
+                        onChange={(e) => setNewTypeName(e.target.value)}
+                        onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleAddEntityType();
                             }
+                        }}
+                        placeholder="Ej: OPERADOR PILA, MEDICINA PREPAGADA..."
+                        className="h-10 flex-1"
+                    />
+                    <Button type="button" onClick={handleAddEntityType} className="h-10 shrink-0">
+                        <PlusCircle className="w-4 h-4 mr-1.5" /> Agregar Tipo
+                    </Button>
+                </div>
+
+                <ScrollArea className="h-[42vh] pr-2">
+                    <div className="space-y-2">
+                        {draftEntityTypes.map((typeName) => {
+                            const count = entityCountByType[typeName] || 0;
+                            const isEditingType = editingTypeOld === typeName;
 
                             return (
-                                <TableRow key={field.id}>
-                                    <TableCell className="font-medium">
-                                        {entity.name || 'Sin nombre'}
-                                        {entity.code && <span className="ml-2 text-xs text-muted-foreground">({entity.code})</span>}
-                                    </TableCell>
-                                    <TableCell><Badge variant="secondary">{entity.type || 'N/A'}</Badge></TableCell>
-                                    <TableCell className="hidden md:table-cell">
-                                        <div className="flex gap-2 text-muted-foreground text-xs">
-                                            <span>{entity.links?.length || 0} enlaces</span>
-                                            <span>•</span>
-                                            <span>{entity.contacts?.length || 0} contactos</span>
+                                <div
+                                    key={typeName}
+                                    className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border bg-card"
+                                >
+                                    {isEditingType ? (
+                                        <div className="flex items-center gap-2 flex-1">
+                                            <Input
+                                                value={editingTypeValue}
+                                                onChange={(e) => setEditingTypeValue(e.target.value)}
+                                                onKeyDown={(e) => {
+                                                    if (e.key === 'Enter') {
+                                                        e.preventDefault();
+                                                        handleConfirmRenameType();
+                                                    }
+                                                }}
+                                                className="h-9 flex-1 uppercase"
+                                                autoFocus
+                                            />
+                                            <Button type="button" size="sm" onClick={handleConfirmRenameType}>
+                                                <Check className="w-3.5 h-3.5 mr-1" /> Aplicar
+                                            </Button>
+                                            <Button type="button" variant="ghost" size="icon" className="h-9 w-9" onClick={() => setEditingTypeOld(null)}>
+                                                <X className="w-4 h-4" />
+                                            </Button>
                                         </div>
-                                    </TableCell>
-                                    <TableCell className="text-right">
-                                        <div className="flex justify-end gap-2">
-                                            <Button type="button" variant="ghost" size="icon" className="h-8 w-8" onClick={() => setEditingId(field.id)}><Edit className="h-4 w-4"/></Button>
-                                            <Button type="button" variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => remove(index)}><Trash2 className="h-4 w-4"/></Button>
-                                        </div>
-                                    </TableCell>
-                                </TableRow>
+                                    ) : (
+                                        <>
+                                            <div className="flex items-center gap-2.5 min-w-0">
+                                                <Badge variant="outline" className="font-semibold">
+                                                    {typeName}
+                                                </Badge>
+                                                <span className="text-xs text-muted-foreground tabular-nums">
+                                                    {count} {count === 1 ? 'entidad' : 'entidades'}
+                                                </span>
+                                            </div>
+                                            <div className="flex items-center gap-1 shrink-0">
+                                                <Button
+                                                    type="button"
+                                                    variant="ghost"
+                                                    size="icon"
+                                                    className="h-8 w-8"
+                                                    onClick={() => handleStartRenameType(typeName)}
+                                                    title="Renombrar tipo (actualiza las entidades asociadas)"
+                                                >
+                                                    <Edit className="w-4 h-4" />
+                                                </Button>
+                                                <Button
+                                                    type="button"
+                                                    variant="ghost"
+                                                    size="icon"
+                                                    className={`h-8 w-8 ${count > 0 ? 'text-muted-foreground/50' : 'text-destructive hover:text-destructive'}`}
+                                                    onClick={() => handleDeleteEntityType(typeName)}
+                                                    title={count > 0 ? `En uso por ${count} entidad(es)` : 'Eliminar tipo'}
+                                                >
+                                                    <Trash2 className="w-4 h-4" />
+                                                </Button>
+                                            </div>
+                                        </>
+                                    )}
+                                </div>
                             );
                         })}
-                    </TableBody>
-                </Table>
-              )}
-            </ScrollArea>
-            
+                    </div>
+                </ScrollArea>
 
-            <DialogFooter className="mt-4 pt-4 border-t">
-              <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancelar</Button>
-              <Button type="button" onClick={handleDirectSave}>Guardar Cambios</Button>
+                <div className="flex items-center justify-between text-xs text-muted-foreground pt-1">
+                    <span>Al renombrar un tipo, todas las entidades que lo usan se actualizan automáticamente.</span>
+                    <Button type="button" variant="ghost" size="sm" className="h-8 text-xs shrink-0" onClick={handleResetDefaultTypes}>
+                        Restaurar predeterminados
+                    </Button>
+                </div>
+              </div>
+            )}
+
+            <DialogFooter className="mt-2 pt-3 border-t">
+              <Button type="button" variant="ghost" onClick={() => onOpenChange(false)} disabled={isSavingAll}>Cancelar</Button>
+              <Button type="button" onClick={handleDirectSave} disabled={isSavingAll}>
+                {isSavingAll && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
+                {isAuthenticated ? 'Guardar y Sincronizar' : 'Guardar Cambios'}
+              </Button>
             </DialogFooter>
           </div>
         </Form>
@@ -1052,7 +1350,11 @@ interface ClientFormDialogProps {
 
     export function ClientFormDialog({ isOpen, onOpenChange, onSave, client, advisors, entities = [], isRepairMode = false }: ClientFormDialogProps) {
         const { toast } = useToast();
-        const { catalogServices } = useAppStore();
+        const { catalogServices, clientStatuses } = useAppStore();
+        const activeClientStatuses = useMemo(
+            () => clientStatuses.filter((s) => s.active !== false),
+            [clientStatuses]
+        );
     
         const form = useForm({
         resolver: zodResolver(clientSchema),
@@ -1181,20 +1483,33 @@ interface ClientFormDialogProps {
 
                                 <TabsContent value="services" className="space-y-4 mt-0">
                                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                        <FormField name="serviceStatus" control={control} render={({ field }) => (
-                                            <FormItem>
-                                                <FormLabel>Estado del Servicio</FormLabel>
-                                                <Select onValueChange={field.onChange} defaultValue={field.value}>
-                                                    <FormControl><SelectTrigger><SelectValue /></SelectTrigger></FormControl>
-                                                    <SelectContent>
-                                                        {Object.entries(CLIENT_STATUS_META).map(([statusKey, meta]) => (
-                                                            <SelectItem key={statusKey} value={statusKey}>{meta.label || statusKey}</SelectItem>
-                                                        ))}
-                                                    </SelectContent>
-                                                </Select>
-                                                <FormMessage />
-                                            </FormItem>
-                                        )} />
+                                        <FormField name="serviceStatus" control={control} render={({ field }) => {
+                                            const options = [...activeClientStatuses];
+                                            if (field.value && !options.some((s) => s.key === field.value)) {
+                                                options.push({
+                                                    key: field.value,
+                                                    label: getClientStatusLabel(field.value, clientStatuses),
+                                                    color: 'gray',
+                                                    active: true,
+                                                });
+                                            }
+                                            return (
+                                                <FormItem>
+                                                    <FormLabel>Estado del Servicio</FormLabel>
+                                                    <Select onValueChange={field.onChange} value={field.value}>
+                                                        <FormControl><SelectTrigger><SelectValue /></SelectTrigger></FormControl>
+                                                        <SelectContent>
+                                                            {options.map((st) => (
+                                                                <SelectItem key={st.key} value={st.key} displayLabel={st.label}>
+                                                                    {st.label}
+                                                                </SelectItem>
+                                                            ))}
+                                                        </SelectContent>
+                                                    </Select>
+                                                    <FormMessage />
+                                                </FormItem>
+                                            );
+                                        }} />
                                         <FormField name="assignedAdvisor" control={control} render={({ field }) => (
                                             <FormItem>
                                                 <FormLabel>Asesor Asignado</FormLabel>

@@ -203,6 +203,33 @@ const MASTER_COLLECTION_MAP_ = {
 };
 
 /**
+ * Catálogos por defecto almacenados en GlobalConfig cuando aún no se han personalizado.
+ */
+function getDefaultEntityTypes_() {
+  return ['EPS', 'ARL', 'CAJA', 'PENSION', 'CESANTIAS', 'OPERADOR PILA', 'OTRO'];
+}
+
+function getDefaultClientStatuses_() {
+  return [
+    { key: 'initial_contact', label: 'Contacto inicial', color: 'gray', group: 'pipeline', active: true },
+    { key: 'prospect', label: 'Prospecto', color: 'gray', group: 'pipeline', active: true },
+    { key: 'lead_qualified', label: 'Lead calificado', color: 'blue', group: 'pipeline', active: true },
+    { key: 'negotiation', label: 'En negociación', color: 'blue', group: 'pipeline', active: true },
+    { key: 'contract_pending', label: 'Contrato pendiente', color: 'amber', group: 'pipeline', active: true },
+    { key: 'trial', label: 'En período de prueba', color: 'teal', group: 'pipeline', active: true },
+    { key: 'active_current', label: 'Activo — al día', color: 'green', group: 'activo', active: true },
+    { key: 'debtor', label: 'Con deuda / Moroso', color: 'amber', group: 'activo', active: true },
+    { key: 'at_risk', label: 'En riesgo de churn', color: 'coral', group: 'activo', active: true },
+    { key: 'vip', label: 'Cliente VIP / Oro', color: 'purple', group: 'activo', active: true },
+    { key: 'referral', label: 'Referido', color: 'pink', group: 'activo', active: true },
+    { key: 'reactivated', label: 'Reactivado', color: 'teal', group: 'cierre', active: true },
+    { key: 'inactive', label: 'Inactivo', color: 'gray', group: 'cierre', active: true },
+    { key: 'suspended', label: 'Servicio suspendido', color: 'red', group: 'cierre', active: true },
+    { key: 'churned', label: 'Perdido / Churn', color: 'red', group: 'cierre', active: true }
+  ];
+}
+
+/**
  * Lee GlobalConfig (clave -> JSON).
  */
 function readGlobalConfig_(masterSs) {
@@ -213,7 +240,9 @@ function readGlobalConfig_(masterSs) {
       transportAid: 162000,
       year: new Date().getFullYear()
     },
-    autoCreateYearShard: true
+    autoCreateYearShard: true,
+    entityTypes: getDefaultEntityTypes_(),
+    clientStatuses: getDefaultClientStatuses_()
   };
   rows.forEach(function (r) {
     const key = asString_(r.key);

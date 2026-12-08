@@ -97,10 +97,31 @@ export interface Advisor {
     paymentDetails?: string; 
 }
 
+export type ClientStatusColor =
+    | 'gray'
+    | 'blue'
+    | 'green'
+    | 'amber'
+    | 'red'
+    | 'purple'
+    | 'teal'
+    | 'coral'
+    | 'pink';
+
+export type ClientStatusGroup = 'pipeline' | 'activo' | 'cierre' | 'custom';
+
+export interface ClientStatusConfig {
+    key: string;
+    label: string;
+    color: ClientStatusColor;
+    group?: ClientStatusGroup;
+    active?: boolean;
+}
+
 export interface Entity { 
     id: string; 
     name: string; 
-    type: 'EPS' | 'ARL' | 'CAJA' | 'PENSION' | 'CESANTIAS' | 'OTRO'; 
+    type: string; 
     code?: string; // Código oficial (ej: EPS001)
     links?: EntityLink[]; 
     contacts?: EntityContact[]; 

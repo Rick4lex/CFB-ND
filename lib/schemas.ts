@@ -18,7 +18,7 @@ export const entityContactSchema = z.object({
 export const entitySchema = z.object({
     id: z.string(),
     name: z.string().min(2, "El nombre debe tener al menos 2 caracteres."),
-    type: z.enum(['EPS', 'ARL', 'CAJA', 'PENSION', 'CESANTIAS', 'OTRO']),
+    type: z.string().trim().min(1, "El tipo de entidad es requerido."),
     code: z.string().optional(),
     links: z.array(entityLinkSchema).optional().default([]),
     contacts: z.array(entityContactSchema).optional().default([]),

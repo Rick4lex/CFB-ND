@@ -1,8 +1,24 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { defaultGlobalConfig } from './constants';
+import { defaultGlobalConfig, DEFAULT_ENTITY_TYPES } from './constants';
 import { DEFAULT_CATALOG } from './defaultCatalog';
-import type { Client, Advisor, Entity, CatalogService, Transaction, Account, Category, InvoiceRecord, CodeFakerApp } from './types';
+import {
+  DEFAULT_CLIENT_STATUS_CONFIGS,
+  sanitizeClientStatuses,
+  sanitizeEntityTypes,
+} from './crm-states';
+import type {
+  Client,
+  ClientStatusConfig,
+  Advisor,
+  Entity,
+  CatalogService,
+  Transaction,
+  Account,
+  Category,
+  InvoiceRecord,
+  CodeFakerApp,
+} from './types';
 import {
   clearApiCache,
   loadClientsLiteCache,
@@ -34,6 +50,8 @@ interface AppState {
   clients: Client[];
   advisors: Advisor[];
   entities: Entity[];
+  entityTypes: string[];
+  clientStatuses: ClientStatusConfig[];
   brandingElements: BrandingElement[];
   config: typeof defaultGlobalConfig;
   cotizadorProfiles: any[];
@@ -84,11 +102,15 @@ interface AppState {
   removeAdvisor: (id: string) => void;
   setAdvisors: (advisors: Advisor[]) => void;
 
-  // --- Acciones de Entidades ---
+  // --- Acciones de Entidades y Catálogos Personalizables ---
   addEntity: (entity: Entity) => void;
   updateEntity: (entity: Entity) => void;
   removeEntity: (id: string) => void;
   setEntities: (entities: Entity[]) => void;
+  setEntityTypes: (entityTypes: string[]) => void;
+  saveEntityTypesToGas: (entityTypes: string[]) => Promise<void>;
+  setClientStatuses: (clientStatuses: ClientStatusConfig[]) => void;
+  saveClientStatusesToGas: (clientStatuses: ClientStatusConfig[]) => Promise<void>;
 
   // --- Acciones de Catálogo ---
   setCatalogServices: (services: CatalogService[]) => void;
@@ -155,9 +177,21 @@ const applyMastersBundleToState = (
     ? state.selectedFinanceYear
     : years[0];
 
+  const nextClientStatuses =
+    Array.isArray(bundle.globalConfig?.clientStatuses) && bundle.globalConfig.clientStatuses.length > 0
+      ? sanitizeClientStatuses(bundle.globalConfig.clientStatuses)
+      : state.clientStatuses;
+
+  const nextEntityTypes =
+    Array.isArray(bundle.globalConfig?.entityTypes) && bundle.globalConfig.entityTypes.length > 0
+      ? sanitizeEntityTypes(bundle.globalConfig.entityTypes)
+      : state.entityTypes;
+
   return {
     advisors: bundle.advisors.length > 0 ? bundle.advisors : state.advisors,
     entities: bundle.entities.length > 0 ? bundle.entities : state.entities,
+    entityTypes: nextEntityTypes,
+    clientStatuses: nextClientStatuses,
     catalogServices: bundle.catalogServices.length > 0 ? bundle.catalogServices : state.catalogServices,
     accounts: bundle.accounts.length > 0 ? bundle.accounts : state.accounts,
     categories: bundle.categories.length > 0 ? bundle.categories : state.categories,
@@ -187,6 +221,8 @@ export const useAppStore = create<AppState>()(
         },
       ],
       entities: [],
+      entityTypes: [...DEFAULT_ENTITY_TYPES],
+      clientStatuses: [...DEFAULT_CLIENT_STATUS_CONFIGS],
       brandingElements: [],
       config: defaultGlobalConfig,
       cotizadorProfiles: [],
@@ -373,6 +409,14 @@ export const useAppStore = create<AppState>()(
             },
           },
           autoCreateYearShard: updated.autoCreateYearShard !== false,
+          clientStatuses:
+            Array.isArray(updated.clientStatuses) && updated.clientStatuses.length > 0
+              ? sanitizeClientStatuses(updated.clientStatuses)
+              : state.clientStatuses,
+          entityTypes:
+            Array.isArray(updated.entityTypes) && updated.entityTypes.length > 0
+              ? sanitizeEntityTypes(updated.entityTypes)
+              : state.entityTypes,
           lastSyncedAt: new Date().toISOString(),
         }));
       },
@@ -414,6 +458,34 @@ export const useAppStore = create<AppState>()(
           entities: state.entities.filter((e) => e.id !== id),
         })),
       setEntities: (entities) => set({ entities }),
+
+      setEntityTypes: (entityTypes) => set({ entityTypes: sanitizeEntityTypes(entityTypes) }),
+      saveEntityTypesToGas: async (entityTypes) => {
+        const cleaned = sanitizeEntityTypes(entityTypes);
+        const previous = get().entityTypes;
+        set({ entityTypes: cleaned });
+        if (!get().isAuthenticated) return;
+        try {
+          await get().updateGlobalConfigInGas({ entityTypes: cleaned });
+        } catch (err) {
+          set({ entityTypes: previous });
+          throw err;
+        }
+      },
+
+      setClientStatuses: (clientStatuses) => set({ clientStatuses: sanitizeClientStatuses(clientStatuses) }),
+      saveClientStatusesToGas: async (clientStatuses) => {
+        const cleaned = sanitizeClientStatuses(clientStatuses);
+        const previous = get().clientStatuses;
+        set({ clientStatuses: cleaned });
+        if (!get().isAuthenticated) return;
+        try {
+          await get().updateGlobalConfigInGas({ clientStatuses: cleaned });
+        } catch (err) {
+          set({ clientStatuses: previous });
+          throw err;
+        }
+      },
 
       setCatalogServices: (services) => set({ catalogServices: services }),
 
@@ -652,6 +724,8 @@ export const useAppStore = create<AppState>()(
         clients: state.clients,
         advisors: state.advisors,
         entities: state.entities,
+        entityTypes: state.entityTypes,
+        clientStatuses: state.clientStatuses,
         transactions: state.transactions,
         accounts: state.accounts,
         categories: state.categories,
