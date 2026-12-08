@@ -7,8 +7,11 @@ export interface BrandingElement {
   id: string; // Identificador único (ej: 'logo', 'color1')
   type: 'image' | 'color' | 'typography';
   label: string; // Título legible
+  name?: string; // Espejo compatible con GAS BrandingMeta
   data: {
-    url?: string; // Para imágenes (Input URL)
+    url?: string; // Para imágenes (URL o Data URL comprimida)
+    objectFit?: 'cover' | 'contain'; // Ajuste de encuadre para imágenes
+    objectPosition?: 'center' | 'top' | 'bottom' | 'left' | 'right';
     color1?: string; // Hex principal
     color2?: string; // Hex secundario (opcional)
     style?: 'solid' | 'central-circle' | 'diagonal'; // Patrón de color
@@ -18,6 +21,24 @@ export interface BrandingElement {
     textColor?: string; // Color de texto para tipografía (opcional)
     bgColor?: string; // Color de fondo para tipografía (opcional)
   };
+}
+
+export interface MoodboardLayoutConfig {
+  aspectRatio: '1:1' | '16:9' | '9:16';
+  gap: number;
+  borderRadius: number;
+  bgColor: string;
+  activeLayoutId: string;
+  roundColors: boolean;
+}
+
+export interface MoodboardProposal {
+  id: string;
+  name: string;
+  updatedAt: string;
+  elements: BrandingElement[];
+  config: MoodboardLayoutConfig;
+  pilaTheme?: Record<string, unknown>;
 }
 
 interface CacheEntry<T> {

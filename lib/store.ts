@@ -26,6 +26,7 @@ import {
   saveClientsLiteCache,
   saveMastersCache,
   type BrandingElement,
+  type MoodboardProposal,
 } from './db';
 import {
   clearSessionToken,
@@ -53,6 +54,8 @@ interface AppState {
   entityTypes: string[];
   clientStatuses: ClientStatusConfig[];
   brandingElements: BrandingElement[];
+  moodboardProposals: MoodboardProposal[];
+  activeProposalId: string | null;
   config: typeof defaultGlobalConfig;
   cotizadorProfiles: any[];
   catalogServices: CatalogService[];
@@ -144,6 +147,10 @@ interface AppState {
   // --- Acciones de Branding ---
   setBrandingElements: (elements: BrandingElement[]) => void;
   updateBrandingElement: (id: string, data: any) => void;
+  setMoodboardProposals: (proposals: MoodboardProposal[]) => void;
+  setActiveProposalId: (id: string | null) => void;
+  saveMoodboardProposalToGas: (proposal: MoodboardProposal) => Promise<void>;
+  deleteMoodboardProposalFromGas: (id: string) => Promise<void>;
 
   // --- Acciones de Apps CodeFaker (Persistencia dual: local + Google Sheets) ---
   syncCodeFakerAppsFromGas: (forceRefresh?: boolean) => Promise<CodeFakerApp[]>;
@@ -187,6 +194,32 @@ const applyMastersBundleToState = (
       ? sanitizeEntityTypes(bundle.globalConfig.entityTypes)
       : state.entityTypes;
 
+  const rawBranding = Array.isArray(bundle.brandingElements) ? bundle.brandingElements : [];
+  const remoteProposals: MoodboardProposal[] = rawBranding
+    .filter((item: any) => item && item.type === 'proposal' && item.data && Array.isArray(item.data.elements))
+    .map((item: any) => ({
+      id: item.id,
+      name: item.name || item.label || 'Propuesta sin nombre',
+      updatedAt: item.data.updatedAt || bundle.fetchedAt || new Date().toISOString(),
+      elements: item.data.elements,
+      config: item.data.config || {
+        aspectRatio: '16:9',
+        gap: 16,
+        borderRadius: 16,
+        bgColor: '#ffffff',
+        activeLayoutId: 'panoramic',
+        roundColors: false,
+      },
+      pilaTheme: item.data.pilaTheme,
+    }));
+
+  const remoteBoardElements: BrandingElement[] = rawBranding
+    .filter((item: any) => item && item.type !== 'proposal')
+    .map((item: any) => ({
+      ...item,
+      label: item.label || item.name || item.id,
+    }));
+
   return {
     advisors: bundle.advisors.length > 0 ? bundle.advisors : state.advisors,
     entities: bundle.entities.length > 0 ? bundle.entities : state.entities,
@@ -196,7 +229,8 @@ const applyMastersBundleToState = (
     accounts: bundle.accounts.length > 0 ? bundle.accounts : state.accounts,
     categories: bundle.categories.length > 0 ? bundle.categories : state.categories,
     cotizadorProfiles: bundle.cotizadorProfiles.length > 0 ? bundle.cotizadorProfiles : state.cotizadorProfiles,
-    brandingElements: bundle.brandingElements.length > 0 ? bundle.brandingElements : state.brandingElements,
+    brandingElements: remoteBoardElements.length > 0 ? remoteBoardElements : state.brandingElements,
+    moodboardProposals: remoteProposals.length > 0 ? remoteProposals : state.moodboardProposals,
     config: mergedConfig,
     autoCreateYearShard: bundle.globalConfig?.autoCreateYearShard !== false,
     shards: bundle.shards || [],
@@ -224,6 +258,8 @@ export const useAppStore = create<AppState>()(
       entityTypes: [...DEFAULT_ENTITY_TYPES],
       clientStatuses: [...DEFAULT_CLIENT_STATUS_CONFIGS],
       brandingElements: [],
+      moodboardProposals: [],
+      activeProposalId: null,
       config: defaultGlobalConfig,
       cotizadorProfiles: [],
       catalogServices: DEFAULT_CATALOG,
@@ -538,6 +574,67 @@ export const useAppStore = create<AppState>()(
         set((state) => ({
           brandingElements: state.brandingElements.map((el) => (el.id === id ? { ...el, data } : el)),
         })),
+      setMoodboardProposals: (proposals) => set({ moodboardProposals: proposals }),
+      setActiveProposalId: (id) => set({ activeProposalId: id }),
+
+      saveMoodboardProposalToGas: async (proposal) => {
+        const previous = get().moodboardProposals;
+        const exists = previous.some((p) => p.id === proposal.id);
+        const nextList = exists
+          ? previous.map((p) => (p.id === proposal.id ? proposal : p))
+          : [proposal, ...previous];
+
+        set({ moodboardProposals: nextList, activeProposalId: proposal.id });
+
+        if (!get().isAuthenticated) return;
+
+        const payload = {
+          id: proposal.id,
+          name: proposal.name,
+          type: 'proposal',
+          data: {
+            updatedAt: proposal.updatedAt,
+            elements: proposal.elements,
+            config: proposal.config,
+            pilaTheme: proposal.pilaTheme,
+          },
+        };
+
+        // Validar límite seguro de celda en Google Sheets (~48,000 caracteres)
+        const jsonLen = JSON.stringify(payload.data).length;
+        if (jsonLen > 48000) {
+          throw new Error(
+            'La propuesta supera el límite por celda de Google Sheets (48 KB) por el peso de las imágenes locales. Usa URLs externas o imágenes más livianas.'
+          );
+        }
+
+        try {
+          await gasClient.masterUpsert('brandingElements', payload);
+          set({ lastSyncedAt: new Date().toISOString() });
+        } catch (err) {
+          set({ moodboardProposals: previous });
+          throw err;
+        }
+      },
+
+      deleteMoodboardProposalFromGas: async (id) => {
+        const previous = get().moodboardProposals;
+        const nextList = previous.filter((p) => p.id !== id);
+        set((state) => ({
+          moodboardProposals: nextList,
+          activeProposalId: state.activeProposalId === id ? (nextList[0]?.id ?? null) : state.activeProposalId,
+        }));
+
+        if (!get().isAuthenticated) return;
+
+        try {
+          await gasClient.masterDelete('brandingElements', id);
+          set({ lastSyncedAt: new Date().toISOString() });
+        } catch (err) {
+          set({ moodboardProposals: previous });
+          throw err;
+        }
+      },
 
       setConfig: (value) =>
         set((state) => ({
@@ -731,6 +828,8 @@ export const useAppStore = create<AppState>()(
         categories: state.categories,
         invoices: state.invoices,
         brandingElements: state.brandingElements,
+        moodboardProposals: state.moodboardProposals,
+        activeProposalId: state.activeProposalId,
         config: state.config,
         catalogServices: state.catalogServices,
         cotizadorProfiles: state.cotizadorProfiles,
