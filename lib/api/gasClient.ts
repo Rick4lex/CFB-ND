@@ -1,6 +1,11 @@
 import type {
   AccessTokenMeta,
   AuthVerifyResponse,
+  BlogAdminListResponse,
+  BlogDeleteResponse,
+  BlogPublicGetResponse,
+  BlogPublicListResponse,
+  BlogUpsertResponse,
   ClientLite,
   ClientsQueryParams,
   ClientsQueryResponse,
@@ -23,7 +28,7 @@ import type {
   ShardsListResponse,
   TokenCreateResponse,
 } from './types';
-import type { Client, CodeFakerApp, InvoiceRecord, Transaction } from '../types';
+import type { BlogPost, Client, CodeFakerApp, InvoiceRecord, Transaction } from '../types';
 
 const DEFAULT_GAS_API_URL =
   'https://script.google.com/macros/s/AKfycbyJPmNjP-NUA0KwGj6VxZ5ZqOae5HpgmNaoz6BUrYmPi11wj4H7Drrxfu4MZyuPD_iO/exec';
@@ -109,6 +114,7 @@ export function isSafeGoogleSheetUrl(url: string): boolean {
 
 interface RequestOptions {
   tokenOverride?: string;
+  isPublic?: boolean;
   timeoutMs?: number;
   retryOnNetworkError?: boolean;
 }
@@ -119,9 +125,9 @@ async function callGasAction<T>(
   options: RequestOptions = {}
 ): Promise<{ data: T; durationMs: number; requestId?: string }> {
   const url = getGasApiUrl();
-  const token = options.tokenOverride ?? inMemorySessionToken;
+  const token = options.isPublic ? '' : (options.tokenOverride ?? inMemorySessionToken);
 
-  if (!token) {
+  if (!options.isPublic && !token) {
     throw new GasApiError('UNAUTHORIZED', 'No hay una sesión activa. Inicia sesión nuevamente.');
   }
 
@@ -179,7 +185,7 @@ async function callGasAction<T>(
       if (!envelope.ok) {
         const code = envelope.error?.code || 'API_ERROR';
         const message = envelope.error?.message || 'Ocurrió un error al consultar Google Sheets.';
-        if ((code === 'UNAUTHORIZED' || code === 'TOKEN_EXPIRED') && !options.tokenOverride) {
+        if ((code === 'UNAUTHORIZED' || code === 'TOKEN_EXPIRED') && !options.tokenOverride && !options.isPublic) {
           clearSessionToken();
           if (onUnauthorizedCallback) onUnauthorizedCallback();
         }
@@ -508,4 +514,52 @@ export const gasClient = {
     );
     return res.data;
   },
+
+  // --- Blog / Novedades (Público sin token + Gestión autenticada) ---
+  async blogPublicList(params: {
+    category?: string;
+    limit?: number;
+    includeContent?: boolean;
+    forceRefresh?: boolean;
+  } = {}): Promise<BlogPublicListResponse> {
+    const res = await callGasAction<BlogPublicListResponse>(
+      'BLOG_PUBLIC_LIST',
+      params as Record<string, unknown>,
+      { isPublic: true, retryOnNetworkError: true, timeoutMs: 20000 }
+    );
+    return res.data;
+  },
+
+  async blogPublicGet(slug: string, forceRefresh = false): Promise<BlogPublicGetResponse> {
+    const res = await callGasAction<BlogPublicGetResponse>(
+      'BLOG_PUBLIC_GET',
+      { slug, forceRefresh },
+      { isPublic: true, retryOnNetworkError: true, timeoutMs: 20000 }
+    );
+    return res.data;
+  },
+
+  async blogAdminList(): Promise<BlogAdminListResponse> {
+    const res = await callGasAction<BlogAdminListResponse>(
+      'BLOG_ADMIN_LIST',
+      {},
+      { retryOnNetworkError: true }
+    );
+    return res.data;
+  },
+
+  async blogUpsert(post: Partial<BlogPost>): Promise<BlogUpsertResponse> {
+    const res = await callGasAction<BlogUpsertResponse>(
+      'BLOG_UPSERT',
+      { post },
+      { timeoutMs: 30000 }
+    );
+    return res.data;
+  },
+
+  async blogDelete(id: string): Promise<BlogDeleteResponse> {
+    const res = await callGasAction<BlogDeleteResponse>('BLOG_DELETE', { id });
+    return res.data;
+  },
 };
+

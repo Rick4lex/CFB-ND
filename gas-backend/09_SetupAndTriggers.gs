@@ -38,7 +38,8 @@ function setupDatabaseStructure() {
     TABS.GLOBAL_CONFIG,
     TABS.COTIZADOR_PROFILES,
     TABS.BRANDING_META,
-    TABS.CODEFAKER_APPS
+    TABS.CODEFAKER_APPS,
+    TABS.BLOG_POSTS
   ];
   masterTabs.forEach(function (tab) {
     ensureSheetWithHeaders_(masterSs, tab);
@@ -81,6 +82,7 @@ function setupDatabaseStructure() {
   invalidateMastersCache_();
   invalidateClientsCache_();
   invalidateCodeFakerAppsCache_();
+  invalidateBlogCache_();
   Logger.log(log.join('\n'));
   return log;
 }

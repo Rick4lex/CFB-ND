@@ -1,6 +1,7 @@
 import type {
   Account,
   Advisor,
+  BlogPost,
   CatalogService,
   Category,
   Client,
@@ -289,4 +290,39 @@ export interface CodeFakerFetchOgResponse {
   ogFavicon: string;
   source: 'gas' | 'microlink' | 'fallback';
 }
+
+export interface BlogPublicListResponse {
+  posts: BlogPost[];
+  categories: string[];
+  totalCount: number;
+  syncedAt: string;
+}
+
+export interface BlogPublicGetResponse {
+  post: BlogPost;
+  related: BlogPost[];
+}
+
+export interface BlogAdminListResponse {
+  posts: BlogPost[];
+  categories: string[];
+  counts: {
+    all: number;
+    published: number;
+    draft: number;
+    archived: number;
+  };
+  syncedAt: string;
+}
+
+export interface BlogUpsertResponse {
+  action: string;
+  post: BlogPost;
+}
+
+export interface BlogDeleteResponse {
+  deleted: boolean;
+  id: string;
+}
+
 

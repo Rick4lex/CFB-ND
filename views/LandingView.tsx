@@ -1,10 +1,31 @@
 import { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
-import { Lock, Calculator, ArrowRight, CheckCircle2, AlertTriangle, MessageCircle, Info, ChevronLeft, ChevronRight, Facebook, Mail, ShieldCheck, Zap, HelpCircle, Music } from 'lucide-react';
+import { Link, useLocation } from 'react-router-dom';
+import { Lock, Calculator, ArrowRight, CheckCircle2, AlertTriangle, MessageCircle, Info, ChevronLeft, ChevronRight, Facebook, Mail, BookOpen } from 'lucide-react';
 import { carouselImages } from '../data/landingContent';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion } from 'motion/react';
+import { gasClient } from '../lib/api/gasClient';
+import { useAppStore } from '../lib/store';
+import type { BlogPost } from '../lib/types';
+import { formatBlogDate } from '../lib/blog-utils';
+import { BlogCoverMedia } from '../components/blog/BlogCoverMedia';
+
+function pickTopPublishedPosts(posts: BlogPost[], limit = 3): BlogPost[] {
+    return [...posts]
+        .filter((p) => p.status === 'PUBLISHED')
+        .sort((a, b) => {
+            if (a.featured !== b.featured) return a.featured ? -1 : 1;
+            const dateA = Date.parse(a.publishedAt || a.updatedAt || a.createdAt || '') || 0;
+            const dateB = Date.parse(b.publishedAt || b.updatedAt || b.createdAt || '') || 0;
+            return dateB - dateA;
+        })
+        .slice(0, limit);
+}
 
 export const LandingView = () => {
+    const location = useLocation();
+    const isAuthenticated = useAppStore((state) => state.isAuthenticated);
+    const localBlogPosts = useAppStore((state) => state.blogPosts);
+
     // Cotizador Lite State
     const [income, setIncome] = useState<string>('1.750.905');
     const [risk, setRisk] = useState<string>('0');
@@ -15,11 +36,57 @@ export const LandingView = () => {
     // Carousel State
     const [currentSlide, setCurrentSlide] = useState(0);
 
+    // Public Blog Novedades State
+    const [publishedPosts, setPublishedPosts] = useState<BlogPost[]>(() =>
+        pickTopPublishedPosts(localBlogPosts, 3)
+    );
+    const [isLoadingPosts, setIsLoadingPosts] = useState<boolean>(true);
+
     useEffect(() => {
         const timer = setInterval(() => {
             setCurrentSlide((prev) => (prev === carouselImages.length - 1 ? 0 : prev + 1));
         }, 30000); // 30 seconds
         return () => clearInterval(timer);
+    }, []);
+
+    useEffect(() => {
+        const scrollTo = (location.state as { scrollTo?: string } | null)?.scrollTo;
+        if (!scrollTo) return;
+        const timer = setTimeout(() => {
+            const element = document.getElementById(scrollTo);
+            if (element) {
+                element.scrollIntoView({ behavior: 'smooth' });
+            }
+        }, 80);
+        return () => clearTimeout(timer);
+    }, [location.state]);
+
+    useEffect(() => {
+        let active = true;
+
+        const fetchPublishedPosts = async () => {
+            setIsLoadingPosts(true);
+            try {
+                const res = await gasClient.blogPublicList({ limit: 3, includeContent: false });
+                if (!active) return;
+                const remote = pickTopPublishedPosts(res.posts || [], 3);
+                if (remote.length > 0) {
+                    setPublishedPosts(remote);
+                } else {
+                    setPublishedPosts(pickTopPublishedPosts(useAppStore.getState().blogPosts, 3));
+                }
+            } catch {
+                if (!active) return;
+                setPublishedPosts(pickTopPublishedPosts(useAppStore.getState().blogPosts, 3));
+            } finally {
+                if (active) setIsLoadingPosts(false);
+            }
+        };
+
+        fetchPublishedPosts();
+        return () => {
+            active = false;
+        };
     }, []);
 
     const nextSlide = () => {
@@ -117,6 +184,7 @@ export const LandingView = () => {
                         <a href="#servicios" onClick={(e) => scrollToSection(e, 'servicios')} className="hover:text-[#641E1E] transition-colors">Servicios</a>
                         <a href="#beneficios" onClick={(e) => scrollToSection(e, 'beneficios')} className="hover:text-[#641E1E] transition-colors">¿Por qué nosotros?</a>
                         <a href="#cotizador" onClick={(e) => scrollToSection(e, 'cotizador')} className="hover:text-[#641E1E] transition-colors">Cotizador</a>
+                        <a href="#novedades" onClick={(e) => scrollToSection(e, 'novedades')} className="hover:text-[#641E1E] transition-colors">Novedades</a>
                         <a href="https://github.com/Rick4lex" target="_blank" rel="noreferrer" className="bg-[#641E1E] text-white px-4 py-1.5 rounded-full text-[10px] font-bold hover:bg-opacity-90 transition-all">GitHub</a>
                     </nav>
                     <div className="flex items-center gap-4">
@@ -520,29 +588,115 @@ export const LandingView = () => {
                 </div>
             </section>
 
-            {/* News Feed */}
-            <section id="novedades" className="py-24 bg-white/30 border-t border-[#641E1E]/5">
-                <div className="container mx-auto px-4 max-w-5xl">
-                    <div className="flex justify-between items-end mb-12">
+            {/* News Feed / Blog Novedades */}
+            <section id="novedades" className="py-24 bg-white/30 border-t border-[#641E1E]/5 scroll-mt-16">
+                <div className="container mx-auto px-4 max-w-6xl">
+                    <div className="flex flex-col sm:flex-row sm:justify-between sm:items-end gap-4 mb-12">
                         <div>
-                            <h2 className="text-3xl font-bold mb-2" style={{ color: '#641E1E' }}>Novedades</h2>
-                            <p className="text-gray-600">Actualidad en Seguridad Social</p>
+                            <h2 className="text-3xl md:text-4xl font-extrabold tracking-tight mb-2" style={{ color: '#641E1E' }}>
+                                Novedades
+                            </h2>
+                            <p className="text-gray-600">Actualidad y guías prácticas en Seguridad Social</p>
                         </div>
+                        <Link
+                            to="/blog"
+                            className="text-sm font-bold inline-flex items-center gap-1.5 hover:underline shrink-0"
+                            style={{ color: '#641E1E' }}
+                        >
+                            Ver todas las novedades
+                            <ArrowRight className="w-4 h-4" />
+                        </Link>
                     </div>
-                    <div className="grid md:grid-cols-2 gap-6">
-                        <div className="bg-white p-8 rounded-3xl shadow-sm border border-gray-100 hover:shadow-md transition-shadow">
-                            <span className="text-xs font-bold text-[#641E1E] uppercase tracking-wider mb-2 block">Actualización 2025</span>
-                            <h3 className="text-xl font-bold mb-3">Nuevo SMMLV y Auxilio de Transporte</h3>
-                            <p className="text-gray-600 mb-4">Conoce los nuevos valores base para la liquidación de aportes a seguridad social en el año en curso.</p>
-                            <a href="#" className="text-sm font-bold hover:underline inline-flex items-center" style={{ color: '#641E1E' }}>Leer más <ArrowRight className="w-4 h-4 ml-1" /></a>
+
+                    {isLoadingPosts && publishedPosts.length === 0 ? (
+                        <div className="grid md:grid-cols-3 gap-6">
+                            {[0, 1, 2].map((skeleton) => (
+                                <div
+                                    key={skeleton}
+                                    className="bg-white rounded-3xl overflow-hidden border border-gray-100 animate-pulse"
+                                >
+                                    <div className="aspect-[16/10] bg-[#641E1E]/10" />
+                                    <div className="p-6 space-y-3">
+                                        <div className="h-3 w-28 bg-[#641E1E]/15 rounded" />
+                                        <div className="h-5 w-4/5 bg-gray-200 rounded" />
+                                        <div className="h-4 w-full bg-gray-100 rounded" />
+                                    </div>
+                                </div>
+                            ))}
                         </div>
-                        <div className="bg-white p-8 rounded-3xl shadow-sm border border-gray-100 hover:shadow-md transition-shadow">
-                            <span className="text-xs font-bold text-[#641E1E] uppercase tracking-wider mb-2 block">Normativa</span>
-                            <h3 className="text-xl font-bold mb-3">Cambios en aportes de independientes</h3>
-                            <p className="text-gray-600 mb-4">Resumen de las últimas resoluciones que afectan la forma en que los trabajadores independientes deben cotizar.</p>
-                            <a href="#" className="text-sm font-bold hover:underline inline-flex items-center" style={{ color: '#641E1E' }}>Leer más <ArrowRight className="w-4 h-4 ml-1" /></a>
+                    ) : publishedPosts.length === 0 ? (
+                        <div className="bg-white/90 rounded-3xl border border-[#641E1E]/10 p-10 text-center max-w-2xl mx-auto">
+                            <div className="w-12 h-12 rounded-2xl bg-[#641E1E]/10 text-[#641E1E] flex items-center justify-center mx-auto mb-4">
+                                <BookOpen className="w-6 h-6" />
+                            </div>
+                            <h3 className="text-xl font-bold text-[#2A2A2A] mb-2">
+                                Próximamente nuevas publicaciones
+                            </h3>
+                            <p className="text-sm text-gray-600 leading-relaxed mb-6">
+                                Aquí encontrarás actualizaciones sobre SMMLV, normativa PILA y recomendaciones para trabajadores independientes y empresas.
+                            </p>
+                            <div className="flex flex-wrap items-center justify-center gap-3">
+                                <Link
+                                    to="/blog"
+                                    className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#641E1E] text-white text-sm font-semibold hover:bg-opacity-90 transition-all"
+                                >
+                                    Explorar el Blog
+                                    <ArrowRight className="w-4 h-4" />
+                                </Link>
+                                {isAuthenticated && (
+                                    <Link
+                                        to="/app/blog"
+                                        className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl border border-[#641E1E] text-[#641E1E] text-sm font-semibold hover:bg-[#641E1E]/5 transition-all"
+                                    >
+                                        Publicar novedad
+                                    </Link>
+                                )}
+                            </div>
                         </div>
-                    </div>
+                    ) : (
+                        <div className="grid md:grid-cols-3 gap-7">
+                            {publishedPosts.map((post) => (
+                                <Link
+                                    key={post.id}
+                                    to={`/blog/${encodeURIComponent(post.slug)}`}
+                                    className="group bg-white rounded-3xl overflow-hidden shadow-sm border border-gray-100 hover:shadow-lg hover:-translate-y-0.5 transition-all duration-300 flex flex-col"
+                                >
+                                    <BlogCoverMedia
+                                        src={post.coverUrl}
+                                        title={post.title}
+                                        category={post.category}
+                                        className="aspect-[16/10] w-full"
+                                    />
+                                    <div className="p-6 flex flex-col flex-grow">
+                                        <p className="text-xs text-gray-500 flex flex-wrap items-center gap-1.5 mb-2.5">
+                                            <span className="font-bold text-[#641E1E] uppercase tracking-wider">
+                                                {post.category || 'Novedades'}
+                                            </span>
+                                            <span>·</span>
+                                            <span>{formatBlogDate(post.publishedAt || post.updatedAt)}</span>
+                                            <span>·</span>
+                                            <span className="tabular-nums">{post.readTimeMinutes || 1} min</span>
+                                        </p>
+                                        <h3 className="text-xl font-bold text-[#2A2A2A] group-hover:text-[#641E1E] transition-colors mb-2.5 leading-snug line-clamp-2">
+                                            {post.title}
+                                        </h3>
+                                        {post.excerpt && (
+                                            <p className="text-sm text-gray-600 leading-relaxed mb-5 line-clamp-3 flex-grow">
+                                                {post.excerpt}
+                                            </p>
+                                        )}
+                                        <span
+                                            className="mt-auto pt-3 border-t border-gray-100 text-sm font-bold inline-flex items-center gap-1 group-hover:translate-x-0.5 transition-transform"
+                                            style={{ color: '#641E1E' }}
+                                        >
+                                            Leer más
+                                            <ArrowRight className="w-4 h-4" />
+                                        </span>
+                                    </div>
+                                </Link>
+                            ))}
+                        </div>
+                    )}
                 </div>
             </section>
             </main>

@@ -14,6 +14,9 @@ export default defineConfig({
       "@": path.resolve(__dirname, "./"),
     },
   },
+  optimizeDeps: {
+    include: ['react-markdown', 'remark-gfm'],
+  },
   base: '/CFB-ND/',
   build: {
     target: 'es2015', // Mayor compatibilidad con móviles

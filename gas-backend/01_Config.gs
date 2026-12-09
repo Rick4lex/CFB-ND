@@ -32,6 +32,7 @@ const CONFIG = {
   // --- Parámetros operativos y de caché ---
   CACHE_TTL_MASTERS: 600,       // 10 minutos
   CACHE_TTL_CODEFAKER: 300,     // 5 minutos
+  CACHE_TTL_BLOG: 300,          // 5 minutos
   CACHE_TTL_CLIENTS_LITE: 300,  // 5 minutos
   CACHE_TTL_ROW_INDEX: 300,     // 5 minutos
   CACHE_TTL_TOKEN: 180,         // 3 minutos
@@ -58,6 +59,7 @@ const TABS = {
   COTIZADOR_PROFILES: 'CotizadorProfiles',
   BRANDING_META: 'BrandingMeta',
   CODEFAKER_APPS: 'CodeFakerApps',
+  BLOG_POSTS: 'BlogPosts',
 
   // CFBND_CRM_DB
   CLIENTS: 'Clients',
@@ -119,6 +121,11 @@ const SCHEMAS = {
     'id', 'url', 'domain', 'ogTitle', 'ogDescription', 'ogImage',
     'ogFavicon', 'clientOrProject', 'tagsJson', 'notes',
     'createdAt', 'updatedAt', 'deletedAt'
+  ],
+  BlogPosts: [
+    'id', 'slug', 'title', 'excerpt', 'category', 'tagsJson',
+    'coverUrl', 'contentMd', 'status', 'featured', 'author',
+    'readTimeMinutes', 'publishedAt', 'createdAt', 'updatedAt', 'deletedAt'
   ],
 
   // --- CRM ---

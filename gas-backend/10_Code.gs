@@ -53,7 +53,14 @@ const ACTION_REGISTRY_ = {
   CODEFAKER_APP_UPSERT:       { minRole: 'OPERATOR', useLock: true,  handler: handleCodeFakerAppUpsert_ },
   CODEFAKER_APPS_BULK_UPSERT: { minRole: 'ADMIN',    useLock: true,  handler: handleCodeFakerAppsBulkUpsert_ },
   CODEFAKER_APP_DELETE:       { minRole: 'ADMIN',    useLock: true,  handler: handleCodeFakerAppDelete_ },
-  CODEFAKER_FETCH_OG:         { minRole: 'OPERATOR', useLock: false, handler: handleCodeFakerFetchOg_ }
+  CODEFAKER_FETCH_OG:         { minRole: 'OPERATOR', useLock: false, handler: handleCodeFakerFetchOg_ },
+
+  // --- Blog / Novedades (CFBND_MASTER_CONFIG / BlogPosts) ---
+  BLOG_PUBLIC_LIST:           { isPublic: true,      useLock: false, handler: handleBlogPublicList_ },
+  BLOG_PUBLIC_GET:            { isPublic: true,      useLock: false, handler: handleBlogPublicGet_ },
+  BLOG_ADMIN_LIST:            { minRole: 'VIEWER',   useLock: false, handler: handleBlogAdminList_ },
+  BLOG_UPSERT:                { minRole: 'OPERATOR', useLock: true,  handler: handleBlogUpsert_ },
+  BLOG_DELETE:                { minRole: 'ADMIN',    useLock: true,  handler: handleBlogDelete_ }
 };
 
 /**
@@ -87,8 +94,11 @@ function doPost(e) {
     }
 
     const route = ACTION_REGISTRY_[actionName];
-    const session = authenticateToken_(body.token);
-    requireRole_(session, route.minRole);
+    let session = { tokenId: '', label: 'Public Visitor', role: 'PUBLIC' };
+    if (!route.isPublic) {
+      session = authenticateToken_(body.token);
+      requireRole_(session, route.minRole);
+    }
 
     if (route.useLock) {
       lock = LockService.getScriptLock();

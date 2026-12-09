@@ -18,6 +18,7 @@ import type {
   Category,
   InvoiceRecord,
   CodeFakerApp,
+  BlogPost,
 } from './types';
 import {
   clearApiCache,
@@ -64,6 +65,7 @@ interface AppState {
   categories: Category[];
   invoices: InvoiceRecord[];
   codeFakerApps: CodeFakerApp[];
+  blogPosts: BlogPost[];
   isInitialized: boolean;
 
   // --- Estado de sesión y sincronización GAS (NO persistido en localStorage) ---
@@ -74,6 +76,9 @@ interface AppState {
   isLoadingCodeFakerApps: boolean;
   codeFakerLastSyncedAt: string | null;
   codeFakerSyncError: string | null;
+  isLoadingBlogPosts: boolean;
+  blogLastSyncedAt: string | null;
+  blogSyncError: string | null;
   shards: ShardRecord[];
   autoCreateConfigured: boolean;
   autoCreateYearShard: boolean;
@@ -158,10 +163,17 @@ interface AppState {
   deleteCodeFakerApp: (id: string) => Promise<void>;
   bulkImportCodeFakerApps: (apps: Partial<CodeFakerApp>[]) => Promise<CodeFakerAppsBulkUpsertResponse>;
   setCodeFakerApps: (apps: CodeFakerApp[]) => void;
+
+  // --- Acciones de Blog / Novedades (Persistencia dual: local + Google Sheets) ---
+  syncBlogPostsFromGas: () => Promise<BlogPost[]>;
+  upsertBlogPost: (post: Partial<BlogPost>) => Promise<BlogPost>;
+  deleteBlogPost: (id: string) => Promise<void>;
+  setBlogPosts: (posts: BlogPost[]) => void;
 }
 
 const currentYearDefault = new Date().getFullYear();
 let codeFakerMutationSeq = 0;
+let blogMutationSeq = 0;
 
 const applyMastersBundleToState = (
   state: AppState,
@@ -268,6 +280,7 @@ export const useAppStore = create<AppState>()(
       categories: [],
       invoices: [],
       codeFakerApps: [],
+      blogPosts: [],
       isInitialized: false,
 
       // Estado Inicial de Sesión y GAS (en memoria)
@@ -278,6 +291,9 @@ export const useAppStore = create<AppState>()(
       isLoadingCodeFakerApps: false,
       codeFakerLastSyncedAt: null,
       codeFakerSyncError: null,
+      isLoadingBlogPosts: false,
+      blogLastSyncedAt: null,
+      blogSyncError: null,
       shards: [],
       autoCreateConfigured: false,
       autoCreateYearShard: true,
@@ -782,6 +798,123 @@ export const useAppStore = create<AppState>()(
         }
       },
 
+      // ------------------------------------------------------------------
+      // BLOG / NOVEDADES (Google Sheets BlogPosts + caché local)
+      // ------------------------------------------------------------------
+      setBlogPosts: (posts) => set({ blogPosts: posts }),
+
+      syncBlogPostsFromGas: async () => {
+        if (!get().isAuthenticated) {
+          return get().blogPosts;
+        }
+        const seqAtStart = blogMutationSeq;
+        set({ isLoadingBlogPosts: true, blogSyncError: null });
+        try {
+          const res = await gasClient.blogAdminList();
+          const remotePosts = Array.isArray(res.posts) ? res.posts : [];
+          if (blogMutationSeq !== seqAtStart) {
+            set({ isLoadingBlogPosts: false });
+            return get().blogPosts;
+          }
+          set({
+            blogPosts: remotePosts,
+            isLoadingBlogPosts: false,
+            blogLastSyncedAt: res.syncedAt || new Date().toISOString(),
+            blogSyncError: null,
+          });
+          return remotePosts;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'No se pudo cargar el blog desde Google Sheets.';
+          set({ isLoadingBlogPosts: false, blogSyncError: message });
+          throw err;
+        }
+      },
+
+      upsertBlogPost: async (input) => {
+        blogMutationSeq += 1;
+        const now = new Date().toISOString();
+        const previousPosts = get().blogPosts;
+        const existing = input.id ? previousPosts.find((p) => p.id === input.id) : undefined;
+        const nextStatus = input.status || existing?.status || 'DRAFT';
+        const optimisticPost: BlogPost = {
+          id: input.id || existing?.id || `post_${Date.now()}`,
+          slug: (input.slug || existing?.slug || '').trim(),
+          title: (input.title ?? existing?.title ?? 'Sin título').trim(),
+          excerpt: (input.excerpt ?? existing?.excerpt ?? '').trim(),
+          category: (input.category ?? existing?.category ?? 'Normativa').trim() || 'Normativa',
+          tags: Array.isArray(input.tags) ? input.tags : (existing?.tags || []),
+          coverUrl: input.coverUrl ?? existing?.coverUrl ?? '',
+          contentMd: input.contentMd ?? existing?.contentMd ?? '',
+          status: nextStatus,
+          featured: input.featured ?? existing?.featured ?? false,
+          author: (input.author ?? existing?.author ?? 'Equipo CFBra!nd').trim() || 'Equipo CFBra!nd',
+          readTimeMinutes: input.readTimeMinutes ?? existing?.readTimeMinutes ?? 1,
+          publishedAt:
+            input.publishedAt ||
+            existing?.publishedAt ||
+            (nextStatus === 'PUBLISHED' ? now : ''),
+          createdAt: existing?.createdAt || input.createdAt || now,
+          updatedAt: now,
+        };
+
+        const nextOptimistic = existing
+          ? previousPosts.map((p) => (p.id === existing.id ? optimisticPost : p))
+          : [optimisticPost, ...previousPosts];
+        set({ blogPosts: nextOptimistic, blogSyncError: null });
+
+        if (!get().isAuthenticated) {
+          return optimisticPost;
+        }
+
+        try {
+          const res = await gasClient.blogUpsert(optimisticPost);
+          const canonical = res.post || optimisticPost;
+          set((state) => {
+            const exists = state.blogPosts.some(
+              (p) => p.id === optimisticPost.id || p.id === canonical.id
+            );
+            const merged = exists
+              ? state.blogPosts.map((p) =>
+                  p.id === optimisticPost.id || p.id === canonical.id ? canonical : p
+                )
+              : [canonical, ...state.blogPosts];
+            return {
+              blogPosts: merged,
+              blogLastSyncedAt: new Date().toISOString(),
+              blogSyncError: null,
+            };
+          });
+          return canonical;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Error guardando la publicación en Google Sheets.';
+          set({ blogPosts: previousPosts, blogSyncError: message });
+          throw err;
+        }
+      },
+
+      deleteBlogPost: async (id) => {
+        blogMutationSeq += 1;
+        const previousPosts = get().blogPosts;
+        set({
+          blogPosts: previousPosts.filter((p) => p.id !== id),
+          blogSyncError: null,
+        });
+
+        if (!get().isAuthenticated) return;
+
+        try {
+          await gasClient.blogDelete(id);
+          set({
+            blogLastSyncedAt: new Date().toISOString(),
+            blogSyncError: null,
+          });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Error eliminando la publicación en Google Sheets.';
+          set({ blogPosts: previousPosts, blogSyncError: message });
+          throw err;
+        }
+      },
+
       initStore: async () => {
         const state = get();
         let needsUpdate = false;
@@ -834,6 +967,7 @@ export const useAppStore = create<AppState>()(
         catalogServices: state.catalogServices,
         cotizadorProfiles: state.cotizadorProfiles,
         codeFakerApps: state.codeFakerApps,
+        blogPosts: state.blogPosts,
       }),
       onRehydrateStorage: () => (state) => {
         if (state) {

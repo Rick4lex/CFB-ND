@@ -219,3 +219,28 @@ export interface CodeFakerApp {
   updatedAt: string;
 }
 
+// ==========================================
+// Módulo Blog / Novedades (Markdown + GAS)
+// ==========================================
+
+export type BlogPostStatus = 'DRAFT' | 'PUBLISHED' | 'ARCHIVED';
+
+export interface BlogPost {
+  id: string;
+  slug: string;
+  title: string;
+  excerpt: string;
+  category: string;
+  tags: string[];
+  coverUrl: string;
+  contentMd: string;
+  status: BlogPostStatus;
+  featured: boolean;
+  author: string;
+  readTimeMinutes: number;
+  publishedAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+
