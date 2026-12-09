@@ -710,10 +710,6 @@ export const LandingView = () => {
                     </div>
                     <p className="text-gray-400 mb-6">Gestión de Seguridad Social en Colombia.</p>
                     <div className="flex justify-center gap-6 mb-8">
-                        <a href="https://www.tiktok.com/@cfbraind" target="_blank" rel="noreferrer" className="flex items-center gap-2 text-gray-400 hover:text-white transition-colors">
-                            <i className="fa-brands fa-tiktok text-xl flex items-center justify-center"></i>
-                            <span className="text-sm">CFBra!nd</span>
-                        </a>
                         <a href="https://www.facebook.com/cfbraind/" target="_blank" rel="noreferrer" className="flex items-center gap-2 text-gray-400 hover:text-white transition-colors">
                             <Facebook className="w-5 h-5" />
                             <span className="text-sm">cfbraind</span>
