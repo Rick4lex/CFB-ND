@@ -1,8 +1,12 @@
-import { useState, type FC } from 'react';
+import { useEffect, useState, type FC } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ExternalLink, ImageOff } from 'lucide-react';
-import { sanitizeMarkdownHref, sanitizeMarkdownImageSrc } from '../../lib/blog-utils';
+import {
+  getDriveImageFallbackUrl,
+  sanitizeMarkdownHref,
+  sanitizeMarkdownImageSrc,
+} from '../../lib/blog-utils';
 
 interface MarkdownRendererProps {
   content: string;
@@ -12,9 +16,24 @@ interface MarkdownRendererProps {
 
 const SafeMarkdownImage = ({ src, alt }: { src?: string; alt?: string }) => {
   const safeSrc = sanitizeMarkdownImageSrc(src);
+  const [activeSrc, setActiveSrc] = useState(safeSrc);
   const [failed, setFailed] = useState(false);
 
-  if (!safeSrc || failed) {
+  useEffect(() => {
+    setActiveSrc(safeSrc);
+    setFailed(false);
+  }, [safeSrc]);
+
+  const handleImageError = () => {
+    const driveFallback = getDriveImageFallbackUrl(activeSrc);
+    if (driveFallback && driveFallback !== activeSrc) {
+      setActiveSrc(driveFallback);
+      return;
+    }
+    setFailed(true);
+  };
+
+  if (!activeSrc || failed) {
     return (
       <figure className="my-6 rounded-xl border border-border/70 bg-muted/30 p-6 text-center">
         <div className="mx-auto mb-2 flex h-10 w-10 items-center justify-center rounded-lg bg-muted text-muted-foreground">
@@ -30,11 +49,11 @@ const SafeMarkdownImage = ({ src, alt }: { src?: string; alt?: string }) => {
   return (
     <figure className="my-6 space-y-2">
       <img
-        src={safeSrc}
+        src={activeSrc}
         alt={alt || 'Ilustración del artículo'}
         referrerPolicy="no-referrer"
         loading="lazy"
-        onError={() => setFailed(true)}
+        onError={handleImageError}
         className="w-full rounded-xl border border-black/10 dark:border-white/10 object-cover max-h-[480px]"
       />
       {alt && (

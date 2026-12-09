@@ -1,5 +1,5 @@
 import { useEffect, useState, type FC } from 'react';
-import { sanitizeMarkdownImageSrc } from '../../lib/blog-utils';
+import { getDriveImageFallbackUrl, sanitizeMarkdownImageSrc } from '../../lib/blog-utils';
 
 interface BlogCoverMediaProps {
   src?: string;
@@ -20,21 +20,32 @@ export const BlogCoverMedia: FC<BlogCoverMediaProps> = ({
   compact = false,
 }) => {
   const safeSrc = sanitizeMarkdownImageSrc(src);
+  const [activeSrc, setActiveSrc] = useState(safeSrc);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
+    setActiveSrc(safeSrc);
     setFailed(false);
   }, [safeSrc]);
 
-  if (safeSrc && !failed) {
+  const handleImageError = () => {
+    const driveFallback = getDriveImageFallbackUrl(activeSrc);
+    if (driveFallback && driveFallback !== activeSrc) {
+      setActiveSrc(driveFallback);
+      return;
+    }
+    setFailed(true);
+  };
+
+  if (activeSrc && !failed) {
     return (
       <div className={`relative overflow-hidden bg-[#2B1B1B] ${className}`}>
         <img
-          src={safeSrc}
+          src={activeSrc}
           alt={title}
           referrerPolicy="no-referrer"
           loading="lazy"
-          onError={() => setFailed(true)}
+          onError={handleImageError}
           className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
         />
       </div>

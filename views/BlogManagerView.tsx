@@ -54,7 +54,9 @@ import {
   STARTER_BLOG_TEMPLATES,
   buildBlogPublicHashUrl,
   estimateReadTimeMinutes,
+  extractGoogleDriveFileId,
   formatBlogDate,
+  normalizeDriveImageUrl,
   slugifyBlogTitle,
 } from '../lib/blog-utils';
 import { compressImageToDataUrl } from '../lib/branding-utils';
@@ -346,7 +348,7 @@ export const BlogManagerView = () => {
         excerpt: draft.excerpt.trim(),
         category: draft.category.trim() || 'Normativa',
         tags: parsedTags,
-        coverUrl: draft.coverUrl.trim(),
+        coverUrl: normalizeDriveImageUrl(draft.coverUrl.trim()),
         contentMd: draft.contentMd,
         status: nextStatus,
         featured: draft.featured,
@@ -626,14 +628,21 @@ export const BlogManagerView = () => {
   };
 
   const handleConfirmInsertMedia = () => {
-    const url = insertUrl.trim();
-    if (!url) return;
+    const rawUrl = insertUrl.trim();
+    if (!rawUrl) return;
     if (insertDialog === 'link') {
-      const text = insertLabel.trim() || url;
-      insertSnippetAtCursor(`[${text}](${url})`);
+      const text = insertLabel.trim() || rawUrl;
+      insertSnippetAtCursor(`[${text}](${rawUrl})`);
     } else if (insertDialog === 'image') {
+      const normalizedUrl = normalizeDriveImageUrl(rawUrl);
       const alt = insertLabel.trim() || 'Imagen ilustrativa';
-      insertSnippetAtCursor(`\n\n![${alt}](${url})\n\n`);
+      insertSnippetAtCursor(`\n\n![${alt}](${normalizedUrl})\n\n`);
+      if (normalizedUrl !== rawUrl) {
+        toast({
+          title: 'Enlace de Google Drive convertido',
+          description: 'Asegúrate de que el archivo esté compartido como "Cualquier persona con el enlace".',
+        });
+      }
     }
     setInsertDialog(null);
     setInsertLabel('');
@@ -1129,14 +1138,30 @@ export const BlogManagerView = () => {
 
                 <Input
                   value={draft.coverUrl.startsWith('data:image/') ? '' : draft.coverUrl}
-                  onChange={(e) => updateDraft({ coverUrl: e.target.value })}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    const normalized = normalizeDriveImageUrl(raw);
+                    updateDraft({ coverUrl: normalized });
+                    if (normalized && normalized !== raw.trim()) {
+                      toast({
+                        title: 'Enlace de Google Drive convertido',
+                        description:
+                          'Verifica que la imagen esté compartida como "Cualquier persona con el enlace".',
+                      });
+                    }
+                  }}
                   placeholder={
                     draft.coverUrl.startsWith('data:image/')
-                      ? 'Portada local optimizada cargada (o pega una URL)'
-                      : 'O pega una URL https://...'
+                      ? 'Portada local optimizada cargada (o pega URL / link de Drive)'
+                      : 'Pega una URL https:// o enlace de Google Drive...'
                   }
                   className="h-9 text-xs"
                 />
+                {extractGoogleDriveFileId(draft.coverUrl) && (
+                  <p className="text-[11px] text-muted-foreground">
+                    Imagen desde Google Drive detectada. Debe tener permiso público ("Cualquier persona con el enlace").
+                  </p>
+                )}
               </div>
 
               {/* Categoría y Slug */}
@@ -1251,7 +1276,7 @@ export const BlogManagerView = () => {
               </DialogTitle>
               <DialogDescription>
                 {insertDialog === 'image'
-                  ? 'Ingresa la URL pública (https://...) y una descripción breve.'
+                  ? 'Ingresa una URL pública (https://...) o un enlace normal de Google Drive (se convierte automáticamente).'
                   : 'Ingresa el texto visible y la dirección del enlace.'}
               </DialogDescription>
             </DialogHeader>
@@ -1271,7 +1296,11 @@ export const BlogManagerView = () => {
                 <Input
                   value={insertUrl}
                   onChange={(e) => setInsertUrl(e.target.value)}
-                  placeholder="https://..."
+                  placeholder={
+                    insertDialog === 'image'
+                      ? 'https://drive.google.com/file/d/... o https://...'
+                      : 'https://...'
+                  }
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
@@ -1279,6 +1308,11 @@ export const BlogManagerView = () => {
                     }
                   }}
                 />
+                {insertDialog === 'image' && extractGoogleDriveFileId(insertUrl) && (
+                  <p className="text-[11px] text-muted-foreground">
+                    Enlace de Google Drive detectado: se insertará como imagen directa automáticamente.
+                  </p>
+                )}
               </div>
             </div>
             <DialogFooter>

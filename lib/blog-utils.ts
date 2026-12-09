@@ -52,13 +52,85 @@ export function sanitizeMarkdownHref(rawHref?: string): string {
   return '#';
 }
 
+const DRIVE_FILE_ID_REGEX = /^[a-zA-Z0-9_-]{15,120}$/;
+
+/**
+ * Extrae el FILE_ID de enlaces de Google Drive (file/d/..., open?id=..., uc?id=..., thumbnail?id=..., lh3/d/...).
+ */
+export function extractGoogleDriveFileId(rawUrl?: string): string | null {
+  const val = String(rawUrl || '').trim();
+  if (!val) return null;
+  try {
+    const parsed = new URL(val);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase();
+
+    if (host === 'drive.google.com' || host === 'docs.google.com') {
+      const pathMatch = /\/(?:file\/)?d\/([a-zA-Z0-9_-]{15,120})/.exec(parsed.pathname);
+      if (pathMatch && DRIVE_FILE_ID_REGEX.test(pathMatch[1])) {
+        return pathMatch[1];
+      }
+      const idParam = parsed.searchParams.get('id')?.trim() || '';
+      if (DRIVE_FILE_ID_REGEX.test(idParam)) {
+        return idParam;
+      }
+      return null;
+    }
+
+    if (host === 'lh3.googleusercontent.com') {
+      const lhMatch = /^\/d\/([a-zA-Z0-9_-]{15,120})/.exec(parsed.pathname);
+      if (lhMatch && DRIVE_FILE_ID_REGEX.test(lhMatch[1])) {
+        return lhMatch[1];
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Convierte automáticamente un enlace compartido de Google Drive a URL directa renderizable en <img>.
+ * Si no es un enlace de Drive, devuelve el valor original sin cambios.
+ */
+export function normalizeDriveImageUrl(rawUrl?: string, width = 1600): string {
+  const val = String(rawUrl || '').trim();
+  if (!val) return '';
+  try {
+    const parsed = new URL(val);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'drive.google.com' || host === 'docs.google.com') {
+      const fileId = extractGoogleDriveFileId(val);
+      if (fileId) {
+        return `https://lh3.googleusercontent.com/d/${fileId}=w${width}`;
+      }
+    }
+  } catch {
+    return val;
+  }
+  return val;
+}
+
+/**
+ * Devuelve una URL secundaria de respaldo (thumbnail de Drive) si la URL primaria de lh3 falla.
+ */
+export function getDriveImageFallbackUrl(rawUrl?: string, width = 1600): string | null {
+  const val = String(rawUrl || '').trim();
+  if (!val) return null;
+  const fileId = extractGoogleDriveFileId(val);
+  if (!fileId) return null;
+  const fallback = `https://drive.google.com/thumbnail?id=${fileId}&sz=w${width}`;
+  return val === fallback ? null : fallback;
+}
+
 /**
  * Permite únicamente URLs http(s) o imágenes raster base64 seguras (bloquea SVG/scripts).
+ * Convierte automáticamente enlaces compartidos de Google Drive a enlaces directos de imagen.
  */
 export function sanitizeMarkdownImageSrc(rawSrc?: string): string {
   const val = String(rawSrc || '').trim();
   if (!val) return '';
-  if (/^https?:\/\/\S+$/i.test(val)) return val;
+  if (/^https?:\/\/\S+$/i.test(val)) return normalizeDriveImageUrl(val);
   if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(val)) return val;
   return '';
 }
