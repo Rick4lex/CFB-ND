@@ -810,8 +810,17 @@ export const useAppStore = create<AppState>()(
         const seqAtStart = blogMutationSeq;
         set({ isLoadingBlogPosts: true, blogSyncError: null });
         try {
-          const res = await gasClient.blogAdminList();
-          const remotePosts = Array.isArray(res.posts) ? res.posts : [];
+          const res = await gasClient.blogAdminList(true);
+          const previousById = new Map(get().blogPosts.map((p) => [p.id, p]));
+          const remotePosts = (Array.isArray(res.posts) ? res.posts : []).map((post) => {
+            if (!post.contentMd) {
+              const prev = previousById.get(post.id);
+              if (prev && prev.contentMd && prev.updatedAt === post.updatedAt) {
+                return { ...post, contentMd: prev.contentMd };
+              }
+            }
+            return post;
+          });
           if (blogMutationSeq !== seqAtStart) {
             set({ isLoadingBlogPosts: false });
             return get().blogPosts;

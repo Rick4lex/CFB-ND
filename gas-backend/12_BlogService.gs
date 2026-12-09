@@ -383,9 +383,12 @@ function handleBlogPublicList_(payload) {
 
   return {
     posts: items,
+    items: items,
     categories: bundle.categories,
     totalCount: bundle.totalCount,
-    syncedAt: bundle.syncedAt
+    total: bundle.totalCount,
+    syncedAt: bundle.syncedAt,
+    fetchedAt: bundle.syncedAt
   };
 }
 
@@ -470,9 +473,11 @@ function handleBlogAdminList_() {
 
   return {
     posts: posts,
+    items: posts,
     categories: categories,
     counts: counts,
-    syncedAt: nowIso_()
+    syncedAt: nowIso_(),
+    fetchedAt: nowIso_()
   };
 }
 

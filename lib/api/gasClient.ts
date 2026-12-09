@@ -522,39 +522,111 @@ export const gasClient = {
     includeContent?: boolean;
     forceRefresh?: boolean;
   } = {}): Promise<BlogPublicListResponse> {
-    const res = await callGasAction<BlogPublicListResponse>(
+    const res = await callGasAction<Record<string, unknown>>(
       'BLOG_PUBLIC_LIST',
       params as Record<string, unknown>,
       { isPublic: true, retryOnNetworkError: true, timeoutMs: 20000 }
     );
-    return res.data;
+    const raw = res.data || {};
+    const posts = extractNormalizedBlogPosts(raw);
+    const categories = extractBlogCategories(raw, posts);
+    const totalCount =
+      typeof raw.totalCount === 'number'
+        ? raw.totalCount
+        : typeof raw.total === 'number'
+          ? raw.total
+          : posts.length;
+    const syncedAt = String(raw.syncedAt || raw.fetchedAt || new Date().toISOString());
+    const featuredPost = raw.featuredPost ? normalizeBlogPost(raw.featuredPost) : null;
+    const tags = Array.isArray(raw.tags) ? raw.tags.map((t) => String(t)) : undefined;
+
+    return {
+      posts,
+      items: posts,
+      featuredPost,
+      categories,
+      tags,
+      totalCount,
+      total: totalCount,
+      syncedAt,
+      fetchedAt: syncedAt,
+    };
   },
 
   async blogPublicGet(slug: string, forceRefresh = false): Promise<BlogPublicGetResponse> {
-    const res = await callGasAction<BlogPublicGetResponse>(
+    const res = await callGasAction<Record<string, unknown>>(
       'BLOG_PUBLIC_GET',
       { slug, forceRefresh },
       { isPublic: true, retryOnNetworkError: true, timeoutMs: 20000 }
     );
-    return res.data;
+    const raw = res.data || {};
+    const rawPost = raw.post ?? raw.item;
+    if (!rawPost || typeof rawPost !== 'object') {
+      throw new GasApiError('NOT_FOUND', 'No se encontró la publicación solicitada.');
+    }
+    const rawRelated = Array.isArray(raw.related)
+      ? raw.related
+      : Array.isArray(raw.relatedPosts)
+        ? raw.relatedPosts
+        : [];
+    return {
+      post: normalizeBlogPost(rawPost),
+      related: rawRelated.map(normalizeBlogPost),
+      fetchedAt: String(raw.fetchedAt || raw.syncedAt || ''),
+    };
   },
 
-  async blogAdminList(): Promise<BlogAdminListResponse> {
-    const res = await callGasAction<BlogAdminListResponse>(
+  async blogAdminList(forceRefresh = true): Promise<BlogAdminListResponse> {
+    const res = await callGasAction<Record<string, unknown>>(
       'BLOG_ADMIN_LIST',
-      {},
+      { forceRefresh, includeContent: true },
       { retryOnNetworkError: true }
     );
-    return res.data;
+    const raw = res.data || {};
+    const posts = extractNormalizedBlogPosts(raw);
+    const categories = extractBlogCategories(raw, posts);
+    const rawCounts = (raw.counts && typeof raw.counts === 'object' ? raw.counts : null) as
+      | Record<string, unknown>
+      | null;
+    const counts = {
+      all: typeof rawCounts?.all === 'number' ? rawCounts.all : posts.length,
+      published:
+        typeof rawCounts?.published === 'number'
+          ? rawCounts.published
+          : posts.filter((p) => p.status === 'PUBLISHED').length,
+      draft:
+        typeof rawCounts?.draft === 'number'
+          ? rawCounts.draft
+          : posts.filter((p) => p.status === 'DRAFT').length,
+      archived:
+        typeof rawCounts?.archived === 'number'
+          ? rawCounts.archived
+          : posts.filter((p) => p.status === 'ARCHIVED').length,
+    };
+    const syncedAt = String(raw.syncedAt || raw.fetchedAt || new Date().toISOString());
+
+    return {
+      posts,
+      items: posts,
+      categories,
+      counts,
+      syncedAt,
+      fetchedAt: syncedAt,
+    };
   },
 
   async blogUpsert(post: Partial<BlogPost>): Promise<BlogUpsertResponse> {
-    const res = await callGasAction<BlogUpsertResponse>(
+    const res = await callGasAction<Record<string, unknown>>(
       'BLOG_UPSERT',
       { post },
       { timeoutMs: 30000 }
     );
-    return res.data;
+    const raw = res.data || {};
+    const rawPost = raw.post ?? raw.item ?? post;
+    return {
+      action: String(raw.action || 'updated'),
+      post: normalizeBlogPost(rawPost),
+    };
   },
 
   async blogDelete(id: string): Promise<BlogDeleteResponse> {
@@ -562,4 +634,90 @@ export const gasClient = {
     return res.data;
   },
 };
+
+function parseBlogTagsField(rawTags: unknown): string[] {
+  if (Array.isArray(rawTags)) {
+    return rawTags.map((t) => String(t ?? '').trim()).filter(Boolean);
+  }
+  if (typeof rawTags === 'string') {
+    const trimmed = rawTags.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          return parsed.map((t) => String(t ?? '').trim()).filter(Boolean);
+        }
+      } catch {
+        // Fall back to comma split
+      }
+    }
+    return trimmed
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function parseBlogBoolField(rawVal: unknown): boolean {
+  if (typeof rawVal === 'boolean') return rawVal;
+  if (typeof rawVal === 'number') return rawVal !== 0;
+  if (typeof rawVal === 'string') {
+    const s = rawVal.trim().toLowerCase();
+    return s === 'true' || s === '1' || s === 'si' || s === 'sí' || s === 'yes';
+  }
+  return false;
+}
+
+function normalizeBlogPost(raw: unknown): BlogPost {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const rawStatus = String(obj.status || 'DRAFT').trim().toUpperCase();
+  const status: BlogPost['status'] =
+    rawStatus === 'PUBLISHED' || rawStatus === 'ARCHIVED' ? rawStatus : 'DRAFT';
+  const readTimeNum = Number(obj.readTimeMinutes);
+
+  return {
+    id: String(obj.id || '').trim(),
+    slug: String(obj.slug || '').trim(),
+    title: String(obj.title || '').trim(),
+    excerpt: String(obj.excerpt || '').trim(),
+    category: String(obj.category || 'Normativa').trim() || 'Normativa',
+    tags: parseBlogTagsField(obj.tags !== undefined ? obj.tags : obj.tagsJson),
+    coverUrl: String(obj.coverUrl || '').trim(),
+    contentMd: typeof obj.contentMd === 'string' ? obj.contentMd : '',
+    status,
+    featured: parseBlogBoolField(obj.featured),
+    author: String(obj.author || 'Equipo CFBra!nd').trim() || 'Equipo CFBra!nd',
+    readTimeMinutes: Number.isFinite(readTimeNum) && readTimeNum >= 1 ? Math.round(readTimeNum) : 1,
+    publishedAt: String(obj.publishedAt || '').trim(),
+    createdAt: String(obj.createdAt || '').trim(),
+    updatedAt: String(obj.updatedAt || '').trim(),
+  };
+}
+
+function extractNormalizedBlogPosts(raw: Record<string, unknown>): BlogPost[] {
+  const list = Array.isArray(raw.posts)
+    ? raw.posts
+    : Array.isArray(raw.items)
+      ? raw.items
+      : Array.isArray(raw)
+        ? raw
+        : [];
+  return list
+    .map(normalizeBlogPost)
+    .filter((p) => Boolean(p.id && p.title));
+}
+
+function extractBlogCategories(raw: Record<string, unknown>, posts: BlogPost[]): string[] {
+  if (Array.isArray(raw.categories) && raw.categories.length > 0) {
+    return raw.categories.map((c) => String(c || '').trim()).filter(Boolean);
+  }
+  const set = new Set<string>();
+  posts.forEach((p) => {
+    if (p.category) set.add(p.category);
+  });
+  return Array.from(set).sort((a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' }));
+}
+
 

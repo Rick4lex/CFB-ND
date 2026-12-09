@@ -66,11 +66,13 @@ export const BlogArticleView = () => {
       setNotFound(false);
 
       let loadedPost: BlogPost | null = null;
+      let loadedRelated: BlogPost[] = [];
       try {
         const res = await gasClient.blogPublicGet(decodedSlug);
         if (!active) return;
         if (res.post && res.post.status === 'PUBLISHED') {
           loadedPost = res.post;
+          loadedRelated = Array.isArray(res.related) ? res.related : [];
         }
       } catch {
         // Fallback to local store below
@@ -91,6 +93,11 @@ export const BlogArticleView = () => {
 
       setPost(loadedPost);
       setIsLoading(false);
+
+      if (loadedRelated.length > 0) {
+        setRelatedPosts(loadedRelated.slice(0, 3));
+        return;
+      }
 
       // Load up to 3 related articles in background
       try {

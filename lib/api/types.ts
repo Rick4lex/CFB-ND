@@ -293,18 +293,25 @@ export interface CodeFakerFetchOgResponse {
 
 export interface BlogPublicListResponse {
   posts: BlogPost[];
+  items?: BlogPost[];
+  featuredPost?: BlogPost | null;
   categories: string[];
+  tags?: string[];
   totalCount: number;
+  total?: number;
   syncedAt: string;
+  fetchedAt?: string;
 }
 
 export interface BlogPublicGetResponse {
   post: BlogPost;
   related: BlogPost[];
+  fetchedAt?: string;
 }
 
 export interface BlogAdminListResponse {
   posts: BlogPost[];
+  items?: BlogPost[];
   categories: string[];
   counts: {
     all: number;
@@ -313,6 +320,7 @@ export interface BlogAdminListResponse {
     archived: number;
   };
   syncedAt: string;
+  fetchedAt?: string;
 }
 
 export interface BlogUpsertResponse {
