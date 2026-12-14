@@ -428,7 +428,12 @@ export const gasClient = {
     return res.data;
   },
 
-  async invoicesQuery(params: { year: number; status?: string; clientId?: string }): Promise<{
+  async invoicesQuery(params: {
+    year: number;
+    status?: string;
+    clientId?: string;
+    payerType?: 'ALL' | 'CLIENT' | 'ADVISOR' | 'OCCASIONAL';
+  }): Promise<{
     year: number;
     shardExists: boolean;
     items: InvoiceRecord[];

@@ -53,6 +53,7 @@ import {
   Wrench,
   Edit3,
   X,
+  Eye,
 } from 'lucide-react';
 import { useAppStore } from '../lib/store';
 import { TransactionFormDialog, AccountFormDialog, CategoryFormDialog } from '../components/features/Dialogs';
@@ -76,7 +77,7 @@ import { es } from 'date-fns/locale';
 import { useToast } from '../hooks/use-toast';
 import { gasClient, isSafeGoogleSheetUrl } from '../lib/api/gasClient';
 import type { FinanceDashboardResponse, FinanceQueryResponse } from '../lib/api/types';
-import type { Account, Category, InvoiceRecord, Transaction } from '../lib/types';
+import type { Account, Category, InvoicePayerType, InvoiceRecord, Transaction } from '../lib/types';
 
 const MONTHS_ES = [
   { value: 1, label: 'Enero', short: 'Ene' },
@@ -107,6 +108,7 @@ export const FinanceView = () => {
     accounts,
     categories,
     clientsLite,
+    advisors,
     isAuthenticated,
     authSession,
     availableFinanceYears,
@@ -157,6 +159,8 @@ export const FinanceView = () => {
   const [invoicesList, setInvoicesList] = useState<InvoiceRecord[]>([]);
   const [isLoadingInvoices, setIsLoadingInvoices] = useState(false);
   const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<'ALL' | 'Pendiente' | 'Pagado' | 'Vencido'>('ALL');
+  const [invoicePayerTypeFilter, setInvoicePayerTypeFilter] = useState<'ALL' | InvoicePayerType>('ALL');
+  const [detailInvoiceTarget, setDetailInvoiceTarget] = useState<InvoiceRecord | null>(null);
   const [payInvoiceTarget, setPayInvoiceTarget] = useState<InvoiceRecord | null>(null);
   const [payAccountId, setPayAccountId] = useState<string>('');
   const [payCategoryId, setPayCategoryId] = useState<string>('');
@@ -202,6 +206,54 @@ export const FinanceView = () => {
     clientsLite.forEach((c) => map.set(c.id, { fullName: c.fullName, documentId: c.documentId }));
     return map;
   }, [clientsLite]);
+
+  const advisorsById = useMemo(() => {
+    const map = new Map<string, { name: string; phone?: string }>();
+    advisors.forEach((a) => map.set(a.id, { name: a.name, phone: a.phone }));
+    return map;
+  }, [advisors]);
+
+  const resolveInvoicePayer = useCallback(
+    (inv: InvoiceRecord): { name: string; payerType: InvoicePayerType; documentId?: string } => {
+      const rawClientId = String(inv.clientId || '').trim();
+      let payerType: InvoicePayerType;
+      if (inv.payerType === 'CLIENT' || inv.payerType === 'ADVISOR' || inv.payerType === 'OCCASIONAL') {
+        payerType = inv.payerType;
+      } else if (rawClientId.startsWith('ADV:')) {
+        payerType = 'ADVISOR';
+      } else if (rawClientId.startsWith('OCC:') || rawClientId.startsWith('EXT:')) {
+        payerType = 'OCCASIONAL';
+      } else {
+        payerType = 'CLIENT';
+      }
+
+      const explicitName = String(inv.payerName || '').trim();
+      if (payerType === 'ADVISOR') {
+        const advId = rawClientId.replace(/^ADV:/, '').trim();
+        const advInfo = advisorsById.get(advId);
+        return {
+          name: explicitName || advInfo?.name || advId || 'Asesor',
+          payerType: 'ADVISOR',
+        };
+      }
+
+      if (payerType === 'OCCASIONAL') {
+        const fallback = rawClientId.replace(/^(OCC|EXT):/, '').trim();
+        return {
+          name: explicitName || fallback || 'Deudor Ocasional',
+          payerType: 'OCCASIONAL',
+        };
+      }
+
+      const clientInfo = clientsById.get(rawClientId);
+      return {
+        name: explicitName || clientInfo?.fullName || rawClientId || 'Cliente',
+        payerType: 'CLIENT',
+        documentId: clientInfo?.documentId,
+      };
+    },
+    [advisorsById, clientsById]
+  );
 
   // --- Fetchers ---
   const fetchDashboard = useCallback(async () => {
@@ -375,12 +427,17 @@ export const FinanceView = () => {
   const recentTransactions = dashboard?.recentTransactions || [];
   const ledgerItems = ledgerResponse?.items || [];
 
+  const filteredInvoices = useMemo(() => {
+    if (invoicePayerTypeFilter === 'ALL') return invoicesList;
+    return invoicesList.filter((inv) => resolveInvoicePayer(inv).payerType === invoicePayerTypeFilter);
+  }, [invoicesList, invoicePayerTypeFilter, resolveInvoicePayer]);
+
   const invoiceStats = useMemo(() => {
     let pendingCount = 0;
     let pendingTotal = 0;
     let paidCount = 0;
     let paidTotal = 0;
-    invoicesList.forEach((inv) => {
+    filteredInvoices.forEach((inv) => {
       if (inv.status === 'Pagado') {
         paidCount++;
         paidTotal += inv.totalAmount || 0;
@@ -390,7 +447,7 @@ export const FinanceView = () => {
       }
     });
     return { pendingCount, pendingTotal, paidCount, paidTotal, total: pendingTotal + paidTotal };
-  }, [invoicesList]);
+  }, [filteredInvoices]);
 
   const activeShardMeta = dashboard?.shardMeta;
   const activeShardUrl =
@@ -566,8 +623,8 @@ export const FinanceView = () => {
     setPayAccountId(firstLiquid?.id || '');
     setPayCategoryId(firstIncomeCat?.id || '');
     setPayDate(new Date().toISOString().split('T')[0]);
-    const clientName = clientsById.get(inv.clientId)?.fullName;
-    setPayNotes(`Pago factura ${inv.id}${clientName ? ` - ${clientName}` : ''}`);
+    const payer = resolveInvoicePayer(inv);
+    setPayNotes(`Pago cuenta de cobro ${inv.id}${payer.name ? ` · ${payer.name}` : ''}`);
   };
 
   const handleMarkInvoicePaid = async () => {
@@ -577,6 +634,7 @@ export const FinanceView = () => {
     }
     setIsMarkingPaid(true);
     try {
+      const targetPayer = resolveInvoicePayer(payInvoiceTarget);
       const invYear = payInvoiceTarget.date
         ? parseInt(payInvoiceTarget.date.slice(0, 4), 10) || selectedFinanceYear
         : selectedFinanceYear;
@@ -598,7 +656,9 @@ export const FinanceView = () => {
       });
       setPayInvoiceTarget(null);
       await refreshAllFinance();
-      loadClientsLite(true).catch(() => {});
+      if (targetPayer.payerType === 'CLIENT') {
+        loadClientsLite(true).catch(() => {});
+      }
     } catch (err: any) {
       toast({
         variant: 'destructive',
@@ -1508,17 +1568,30 @@ export const FinanceView = () => {
                     Control de cuentas de cobro del ejercicio. Al registrar un pago, el ingreso se asienta automáticamente en el Libro Mayor.
                   </CardDescription>
                 </div>
-                <Select value={invoiceStatusFilter} onValueChange={(v: any) => setInvoiceStatusFilter(v)}>
-                  <SelectTrigger className="w-[170px]">
-                    <SelectValue placeholder="Estado" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="ALL">Todos los estados</SelectItem>
-                    <SelectItem value="Pendiente">Pendientes</SelectItem>
-                    <SelectItem value="Pagado">Pagadas</SelectItem>
-                    <SelectItem value="Vencido">Vencidas</SelectItem>
-                  </SelectContent>
-                </Select>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select value={invoicePayerTypeFilter} onValueChange={(v: any) => setInvoicePayerTypeFilter(v)}>
+                    <SelectTrigger className="w-[175px]">
+                      <SelectValue placeholder="Tipo de deudor" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="ALL">Todos los deudores</SelectItem>
+                      <SelectItem value="CLIENT">Clientes</SelectItem>
+                      <SelectItem value="ADVISOR">Asesores</SelectItem>
+                      <SelectItem value="OCCASIONAL">Ocasionales</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Select value={invoiceStatusFilter} onValueChange={(v: any) => setInvoiceStatusFilter(v)}>
+                    <SelectTrigger className="w-[165px]">
+                      <SelectValue placeholder="Estado" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="ALL">Todos los estados</SelectItem>
+                      <SelectItem value="Pendiente">Pendientes</SelectItem>
+                      <SelectItem value="Pagado">Pagadas</SelectItem>
+                      <SelectItem value="Vencido">Vencidas</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 text-xs">
@@ -1531,7 +1604,7 @@ export const FinanceView = () => {
                   <span className="text-lg font-bold text-emerald-600 font-mono">{formatCurrency(invoiceStats.paidTotal)}</span>
                 </div>
                 <div className="p-3 rounded-lg border bg-muted/40">
-                  <span className="text-muted-foreground block">Total Listado ({invoicesList.length})</span>
+                  <span className="text-muted-foreground block">Total Listado ({filteredInvoices.length})</span>
                   <span className="text-lg font-bold font-mono">{formatCurrency(invoiceStats.total)}</span>
                 </div>
               </div>
@@ -1543,7 +1616,7 @@ export const FinanceView = () => {
                   <TableHeader className="bg-muted/50">
                     <TableRow>
                       <TableHead>Factura</TableHead>
-                      <TableHead>Cliente</TableHead>
+                      <TableHead>Deudor</TableHead>
                       <TableHead>Emisión</TableHead>
                       <TableHead>Vencimiento</TableHead>
                       <TableHead>Estado</TableHead>
@@ -1559,23 +1632,48 @@ export const FinanceView = () => {
                           Cargando facturas de {selectedFinanceYear}...
                         </TableCell>
                       </TableRow>
-                    ) : invoicesList.length === 0 ? (
+                    ) : filteredInvoices.length === 0 ? (
                       <TableRow>
                         <TableCell colSpan={canWriteFinance ? 7 : 6} className="text-center py-10 text-muted-foreground">
                           No hay facturas registradas para este filtro en {selectedFinanceYear}.
                         </TableCell>
                       </TableRow>
                     ) : (
-                      invoicesList.map((inv) => {
-                        const clientInfo = clientsById.get(inv.clientId);
+                      filteredInvoices.map((inv) => {
+                        const payer = resolveInvoicePayer(inv);
                         const isPaid = inv.status === 'Pagado';
+                        const itemsCount = Array.isArray(inv.items) ? inv.items.length : 0;
                         return (
                           <TableRow key={inv.id}>
-                            <TableCell className="font-mono text-xs font-semibold">{inv.id}</TableCell>
+                            <TableCell className="font-mono text-xs font-semibold">
+                              <div>{inv.id}</div>
+                              {itemsCount > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setDetailInvoiceTarget(inv)}
+                                  className="mt-1 inline-flex items-center gap-1 text-[11px] font-sans font-normal text-primary hover:underline"
+                                >
+                                  <Eye className="w-3 h-3" />
+                                  Ver detalle ({itemsCount})
+                                </button>
+                              )}
+                            </TableCell>
                             <TableCell>
-                              <div className="font-medium text-sm">{clientInfo?.fullName || inv.clientId}</div>
-                              {clientInfo?.documentId && (
-                                <span className="text-xs text-muted-foreground">{clientInfo.documentId}</span>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-medium text-sm">{payer.name}</span>
+                                {payer.payerType === 'OCCASIONAL' && (
+                                  <span className="inline-flex items-center rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-300">
+                                    Ocasional
+                                  </span>
+                                )}
+                                {payer.payerType === 'ADVISOR' && (
+                                  <span className="inline-flex items-center rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                                    Asesor
+                                  </span>
+                                )}
+                              </div>
+                              {payer.documentId && (
+                                <span className="text-xs text-muted-foreground">{payer.documentId}</span>
                               )}
                             </TableCell>
                             <TableCell className="text-xs font-mono">{inv.date || '—'}</TableCell>
@@ -1781,15 +1879,116 @@ export const FinanceView = () => {
         />
       )}
 
+      {/* Invoice Items Detail Dialog */}
+      <Dialog open={Boolean(detailInvoiceTarget)} onOpenChange={(open: boolean) => !open && setDetailInvoiceTarget(null)}>
+        <DialogContent className="sm:max-w-lg">
+          {detailInvoiceTarget && (() => {
+            const payer = resolveInvoicePayer(detailInvoiceTarget);
+            const items = Array.isArray(detailInvoiceTarget.items) ? detailInvoiceTarget.items : [];
+            const isPaid = detailInvoiceTarget.status === 'Pagado';
+            return (
+              <>
+                <DialogHeader>
+                  <DialogTitle className="flex items-center gap-2">
+                    <Receipt className="w-4 h-4 text-primary" />
+                    Detalle de Cuenta de Cobro
+                  </DialogTitle>
+                  <DialogDescription className="flex flex-wrap items-center gap-2 pt-1">
+                    <span className="font-mono font-semibold text-foreground">{detailInvoiceTarget.id}</span>
+                    <span>·</span>
+                    <span className="font-medium text-foreground">{payer.name}</span>
+                    {payer.payerType === 'OCCASIONAL' && (
+                      <span className="inline-flex items-center rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-300">
+                        Ocasional
+                      </span>
+                    )}
+                    {payer.payerType === 'ADVISOR' && (
+                      <span className="inline-flex items-center rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                        Asesor
+                      </span>
+                    )}
+                  </DialogDescription>
+                </DialogHeader>
+
+                <div className="space-y-3 py-1">
+                  <div className="grid grid-cols-3 gap-2 text-xs rounded-lg border bg-muted/30 p-3">
+                    <div>
+                      <span className="text-muted-foreground block">Emisión</span>
+                      <span className="font-mono font-medium">{detailInvoiceTarget.date || '—'}</span>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground block">Vencimiento</span>
+                      <span className="font-mono font-medium">{detailInvoiceTarget.dueDate || '—'}</span>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-muted-foreground block">Total</span>
+                      <span className="font-mono font-bold text-sm">{formatCurrency(detailInvoiceTarget.totalAmount)}</span>
+                    </div>
+                  </div>
+
+                  <div className="border rounded-md overflow-hidden">
+                    <div className="max-h-[300px] overflow-y-auto divide-y divide-border">
+                      {items.length === 0 ? (
+                        <div className="p-4 text-center text-xs text-muted-foreground">
+                          Esta cuenta de cobro no tiene ítems detallados.
+                        </div>
+                      ) : (
+                        items.map((item, idx) => (
+                          <div key={idx} className="flex items-start justify-between gap-3 px-3 py-2 text-xs">
+                            <span className="text-foreground leading-snug">
+                              <span className="font-mono text-muted-foreground mr-2">{String(idx + 1).padStart(2, '0')}</span>
+                              {item.description}
+                            </span>
+                            <span className="font-mono font-semibold shrink-0">
+                              {formatCurrency(item.total ?? item.unitPrice ?? 0)}
+                            </span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+
+                  {detailInvoiceTarget.notes && (
+                    <p className="text-xs text-muted-foreground bg-muted/20 rounded-md px-3 py-2 border">
+                      {detailInvoiceTarget.notes}
+                    </p>
+                  )}
+                </div>
+
+                <DialogFooter>
+                  <Button variant="ghost" onClick={() => setDetailInvoiceTarget(null)}>
+                    Cerrar
+                  </Button>
+                  {canWriteFinance && !isPaid && (
+                    <Button
+                      onClick={() => {
+                        const target = detailInvoiceTarget;
+                        setDetailInvoiceTarget(null);
+                        openMarkPaidDialog(target);
+                      }}
+                    >
+                      <CheckCircle2 className="w-4 h-4 mr-2" />
+                      Marcar Pagado
+                    </Button>
+                  )}
+                </DialogFooter>
+              </>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
+
       {/* Mark Invoice Paid Dialog */}
       <Dialog open={Boolean(payInvoiceTarget)} onOpenChange={(open: boolean) => !open && setPayInvoiceTarget(null)}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Registrar Pago de Factura</DialogTitle>
             <DialogDescription>
-              {payInvoiceTarget
-                ? `Factura ${payInvoiceTarget.id} por ${formatCurrency(payInvoiceTarget.totalAmount)}`
-                : ''}
+              {payInvoiceTarget ? (() => {
+                const payer = resolveInvoicePayer(payInvoiceTarget);
+                const roleSuffix = payer.payerType === 'OCCASIONAL' ? ' (Ocasional)' : payer.payerType === 'ADVISOR' ? ' (Asesor)' : '';
+                return `Factura ${payInvoiceTarget.id} · ${payer.name}${roleSuffix} · ${formatCurrency(payInvoiceTarget.totalAmount)}`;
+              })() : ''}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">

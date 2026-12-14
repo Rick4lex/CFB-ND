@@ -5,7 +5,7 @@ import { Loader2, Eye, Printer, Download, FileText, DollarSign, Share2, Users, U
 import Papa from 'papaparse';
 import { useAppStore } from '../lib/store';
 import { calculateAdvisorCommission, formatCurrency, parseCurrency } from '../lib/utils';
-import type { Client } from '../lib/types';
+import type { Client, InvoicePayerType, InvoiceRecord, InvoiceSource } from '../lib/types';
 import { PageLayout } from '../components/layout/Layout';
 import { InvoicePreview, hasGroupableInvoiceItems } from '../components/features/InvoicePreview';
 import { InvoiceWhatsAppPanel, type WhatsAppMessageItem } from '../components/features/InvoiceWhatsAppPanel';
@@ -76,6 +76,7 @@ export const DocumentsView = () => {
 
   // Group Invoice State (DB mode)
   const [groupSourceMode, setGroupSourceMode] = useState<'db' | 'csv'>('db');
+  const [groupPayerRole, setGroupPayerRole] = useState<CsvPayerRole>('Cliente');
   const [groupPayerId, setGroupPayerId] = useState<string>('');
   const [groupBeneficiaryId, setGroupBeneficiaryId] = useState<string>('');
   const [groupInvoiceDate, setGroupInvoiceDate] = useState<string>(new Date().toISOString().split('T')[0]);
@@ -163,8 +164,44 @@ export const DocumentsView = () => {
 
   // --- Logic for Group Invoice ---
   const groupPayerClient = useMemo(() => {
+      if (groupPayerRole !== 'Cliente') return undefined;
       return clients.find(c => c.id === groupPayerId);
-  }, [groupPayerId, clients]);
+  }, [groupPayerRole, groupPayerId, clients]);
+
+  const groupPayerAdvisor = useMemo(() => {
+      if (groupPayerRole !== 'Asesor') return undefined;
+      return advisors.find(a => a.id === groupPayerId);
+  }, [groupPayerRole, groupPayerId, advisors]);
+
+  const groupPreviewClient = useMemo<Client | null>(() => {
+      if (groupPayerRole === 'Cliente') {
+          return groupPayerClient || null;
+      }
+      if (!groupPayerAdvisor) return null;
+      return {
+          id: `ADV:${groupPayerAdvisor.id}`,
+          fullName: groupPayerAdvisor.name,
+          documentType: 'CC',
+          documentId: '',
+          email: '',
+          whatsapp: groupPayerAdvisor.phone || '',
+          phone: groupPayerAdvisor.phone || '',
+          serviceStatus: 'Activo',
+          entryDate: groupInvoiceDate,
+          contractedServices: [],
+      };
+  }, [groupPayerRole, groupPayerClient, groupPayerAdvisor, groupInvoiceDate]);
+
+  const advisorLinkedClients = useMemo(() => {
+      if (groupPayerRole !== 'Asesor' || !groupPayerAdvisor) return [];
+      const advId = groupPayerAdvisor.id.trim().toLowerCase();
+      const advName = groupPayerAdvisor.name.trim().toLowerCase();
+      return clients.filter((c) => {
+          const assigned = String(c.assignedAdvisor || '').trim().toLowerCase();
+          if (!assigned) return false;
+          return (assigned === advId || assigned === advName) && (c.contractedServices?.length || 0) > 0;
+      });
+  }, [groupPayerRole, groupPayerAdvisor, clients]);
 
   const groupTotalAmount = useMemo(() => {
       const payerServicesCost = groupPayerClient?.contractedServices?.reduce((acc, serviceIdentifier) => {
@@ -224,8 +261,8 @@ export const DocumentsView = () => {
               value: i.value,
           }));
           return {
-              payerName: groupPayerClient?.fullName || '',
-              payerPhone: groupPayerClient?.whatsapp || groupPayerClient?.phone || '',
+              payerName: groupPreviewClient?.fullName || '',
+              payerPhone: groupPreviewClient?.whatsapp || groupPreviewClient?.phone || '',
               totalAmount: groupTotalAmount,
               items: [...baseItems, ...extraItems],
           };
@@ -245,6 +282,7 @@ export const DocumentsView = () => {
       individualInvoice.items,
       totalInvoiceAmount,
       groupPayerClient,
+      groupPreviewClient,
       groupInvoice.items,
       groupTotalAmount,
       ephemeralCsvPayerClient.fullName,
@@ -299,6 +337,28 @@ export const DocumentsView = () => {
       setGroupBeneficiaryId('');
   };
 
+  const handleImportAdvisorClients = () => {
+      if (!groupPayerAdvisor || advisorLinkedClients.length === 0) return;
+      const newItems: InvoiceItem[] = [];
+      advisorLinkedClients.forEach((client) => {
+          (client.contractedServices || []).forEach((serviceId) => {
+              const service = resolveService(serviceId);
+              newItems.push({
+                  id: Date.now() + Math.random(),
+                  description: `${client.fullName} - ${service.name}`,
+                  value: service.price,
+              });
+          });
+      });
+      if (newItems.length > 0) {
+          groupInvoice.addItemsBulk(newItems);
+          toast({
+              title: 'Servicios importados',
+              description: `Se cargaron ${newItems.length} servicios de ${advisorLinkedClients.length} clientes asignados a ${groupPayerAdvisor.name}.`,
+          });
+      }
+  };
+
   const handleOpenInvoicePreview = async (type: PreviewTarget) => {
     setActivePreviewType(type);
     setCaptureTarget(type);
@@ -308,18 +368,119 @@ export const DocumentsView = () => {
   };
 
   const handleSaveInvoiceToStore = async () => {
-      if (activePreviewType === 'group-csv') return;
       try {
-          const isIndividual = activePreviewType === 'individual';
-          const client = isIndividual ? clientForInvoice : groupPayerClient;
-          if (!client) {
-              toast({ variant: 'destructive', title: 'Error', description: 'No hay cliente seleccionado.' });
-              return;
-          }
+          let clientId = '';
+          let payerName = '';
+          let payerType: InvoicePayerType = 'CLIENT';
+          let source: InvoiceSource = 'DB';
+          let totalAmount = 0;
+          let date = '';
+          let mappedItems: NonNullable<InvoiceRecord['items']> = [];
 
-          const totalAmount = isIndividual ? totalInvoiceAmount : groupTotalAmount;
-          const date = isIndividual ? individualInvoiceDate : groupInvoiceDate;
-          const additionalItems = isIndividual ? individualInvoice.items : groupInvoice.items;
+          if (activePreviewType === 'individual') {
+              if (!clientForInvoice) {
+                  toast({ variant: 'destructive', title: 'Error', description: 'No hay cliente seleccionado.' });
+                  return;
+              }
+              clientId = clientForInvoice.id;
+              payerName = clientForInvoice.fullName;
+              payerType = 'CLIENT';
+              source = 'DB';
+              totalAmount = totalInvoiceAmount;
+              date = individualInvoiceDate;
+              mappedItems = [
+                  ...(clientForInvoice.contractedServices || []).map((sId) => {
+                      const s = resolveService(sId);
+                      return { description: s.name, quantity: 1, unitPrice: s.price, total: s.price };
+                  }),
+                  ...individualInvoice.items.map((i) => ({
+                      description: i.description,
+                      quantity: 1,
+                      unitPrice: i.value,
+                      total: i.value,
+                  })),
+              ];
+          } else if (activePreviewType === 'group') {
+              if (groupPayerRole === 'Cliente') {
+                  if (!groupPayerClient) {
+                      toast({ variant: 'destructive', title: 'Error', description: 'No hay pagador seleccionado.' });
+                      return;
+                  }
+                  clientId = groupPayerClient.id;
+                  payerName = groupPayerClient.fullName;
+                  payerType = 'CLIENT';
+                  source = 'DB';
+                  mappedItems = [
+                      ...(groupPayerClient.contractedServices || []).map((sId) => {
+                          const s = resolveService(sId);
+                          return {
+                              description: `${groupPayerClient.fullName} - ${s.name}`,
+                              quantity: 1,
+                              unitPrice: s.price,
+                              total: s.price,
+                          };
+                      }),
+                      ...groupInvoice.items.map((i) => ({
+                          description: i.description,
+                          quantity: 1,
+                          unitPrice: i.value,
+                          total: i.value,
+                      })),
+                  ];
+              } else {
+                  if (!groupPayerAdvisor) {
+                      toast({ variant: 'destructive', title: 'Error', description: 'No hay asesor seleccionado.' });
+                      return;
+                  }
+                  clientId = `ADV:${groupPayerAdvisor.id}`;
+                  payerName = groupPayerAdvisor.name;
+                  payerType = 'ADVISOR';
+                  source = 'DB';
+                  mappedItems = groupInvoice.items.map((i) => ({
+                      description: i.description,
+                      quantity: 1,
+                      unitPrice: i.value,
+                      total: i.value,
+                  }));
+              }
+              totalAmount = groupTotalAmount;
+              date = groupInvoiceDate;
+          } else {
+              const cleanName = csvPayerName.trim();
+              if (!cleanName) {
+                  toast({ variant: 'destructive', title: 'Error', description: 'Ingresa el nombre del pagador.' });
+                  return;
+              }
+              if (csvGroupInvoice.items.length === 0) {
+                  toast({ variant: 'destructive', title: 'Error', description: 'Agrega al menos un ítem para registrar la cuenta por cobrar.' });
+                  return;
+              }
+              const matchedAdvisor =
+                  csvPayerRole === 'Asesor'
+                      ? advisors.find(
+                            (a) => a.name.trim().toLowerCase() === cleanName.toLowerCase()
+                        )
+                      : undefined;
+
+              if (matchedAdvisor) {
+                  clientId = `ADV:${matchedAdvisor.id}`;
+                  payerName = matchedAdvisor.name;
+                  payerType = 'ADVISOR';
+              } else {
+                  clientId = `OCC:${cleanName.slice(0, 80)}`;
+                  payerName = cleanName;
+                  payerType = 'OCCASIONAL';
+              }
+              source = 'CSV';
+              totalAmount = csvGroupTotalAmount;
+              date = csvInvoiceDate;
+              mappedItems = csvGroupInvoice.items.map((i) => ({
+                  description: i.description,
+                  quantity: 1,
+                  unitPrice: i.value,
+                  total: i.value,
+              }));
+          }
 
           if (!date) {
                toast({ variant: 'destructive', title: 'Error', description: 'La fecha es inválida.' });
@@ -328,48 +489,44 @@ export const DocumentsView = () => {
 
           const invoiceId = `INV-${date.slice(0, 4)}-${crypto.randomUUID().split('-')[0].toUpperCase()}`;
 
-          const mappedItems = additionalItems.map(i => ({
-              description: i.description,
-              quantity: 1,
-              unitPrice: i.value,
-              total: i.value
-          }));
-
-          client.contractedServices?.forEach(sId => {
-              const s = resolveService(sId);
-              mappedItems.unshift({
-                  description: s.name,
-                  quantity: 1,
-                  unitPrice: s.price,
-                  total: s.price
-              });
-          });
-
           const createdDate = new Date(date + 'T12:00:00').getTime();
           if (isNaN(createdDate)) {
                toast({ variant: 'destructive', title: 'Error', description: 'La fecha parseada es inválida.' });
                return;
           }
 
-          const newInvoice = {
+          const newInvoice: InvoiceRecord = {
               id: invoiceId,
-              clientId: client.id,
-              date: date,
+              clientId,
+              payerName,
+              payerType,
+              source,
+              date,
               dueDate: new Date(createdDate + 15 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
               totalAmount: totalAmount || 0,
-              status: 'Pendiente' as const,
+              status: 'Pendiente',
               items: mappedItems
           };
+
+          const payerLabel =
+              payerType === 'ADVISOR' ? 'Asesor' : payerType === 'OCCASIONAL' ? 'Ocasional' : 'Cliente';
 
           if (isAuthenticated) {
               setIsSavingInvoice(true);
               try {
                   const res = await gasClient.invoiceUpsert(newInvoice);
-                  addInvoice(res.invoice);
-                  loadClientsLite(true).catch(() => {});
+                  addInvoice({
+                      ...res.invoice,
+                      payerName: res.invoice.payerName || payerName,
+                      payerType: res.invoice.payerType || payerType,
+                      source: res.invoice.source || source,
+                  });
+                  if (payerType === 'CLIENT') {
+                      loadClientsLite(true).catch(() => {});
+                  }
                   toast({
-                      title: 'Cuenta por cobrar registrada en Sheets',
-                      description: `Factura ${res.invoice.id} guardada en CFBND_FINANCE_${res.year} y saldo actualizado.`,
+                      title: 'Cuenta por cobrar registrada',
+                      description: `Factura ${res.invoice.id} (${payerName} · ${payerLabel}) guardada en CFBND_FINANCE_${res.year}.`,
                   });
                   setIsPreviewModalOpen(false);
               } finally {
@@ -385,16 +542,16 @@ export const DocumentsView = () => {
               date: createdDate,
               type: 'INCOME',
               amount: totalAmount || 0,
-              description: `Cuenta por Cobrar - Factura ${invoiceId}`,
+              description: `Cuenta por Cobrar - ${invoiceId} · ${payerName}`,
               categoryId: '',
               sourceAccountId: 'accounts-receivable-system-id',
-              clientId: client.id,
+              clientId: payerType === 'CLIENT' ? clientId : '',
               documentId: invoiceId,
           });
 
           toast({
-              title: "Factura registrada",
-              description: `Se ha registrado la factura ${invoiceId} y el movimiento contable.`,
+              title: 'Cuenta por cobrar registrada',
+              description: `Factura ${invoiceId} (${payerName} · ${payerLabel}) registrada para seguimiento de pago.`,
           });
           setIsPreviewModalOpen(false);
       } catch (err: any) {
@@ -964,45 +1121,107 @@ export const DocumentsView = () => {
                         />
                     ) : (
                     <>
-                    {/* Payer Selection */}
-                    <div className="flex flex-col md:flex-row gap-4 items-end">
-                        <div className="space-y-1.5 flex-1 w-full">
+                    {/* Payer Selection (Cliente o Asesor) */}
+                    <div className="space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                             <label className="text-sm font-medium text-foreground block">1. Pagador (Deudor Principal)</label>
-                            <Select value={groupPayerId} onValueChange={setGroupPayerId}>
-                                <SelectTrigger className="h-11">
-                                    <SelectValue placeholder="Selecciona quién va a pagar..." />
-                                </SelectTrigger>
-                                <SelectContent searchable searchPlaceholder="Buscar pagador por nombre o documento...">
-                                    {clients.map(client => (
-                                        <SelectItem
-                                            key={client.id}
-                                            value={client.id}
-                                            displayLabel={client.fullName}
-                                            textValue={`${client.fullName} ${client.documentId || ''} ${client.whatsapp || ''} ${client.email || ''}`}
+                            <div
+                                role="group"
+                                aria-label="Tipo de pagador"
+                                className="inline-flex items-center gap-1 p-1 rounded-lg bg-muted border border-border self-start sm:self-auto"
+                            >
+                                {(['Cliente', 'Asesor'] as CsvPayerRole[]).map((roleOption) => {
+                                    const active = groupPayerRole === roleOption;
+                                    return (
+                                        <button
+                                            key={roleOption}
+                                            type="button"
+                                            onClick={() => {
+                                                if (groupPayerRole !== roleOption) {
+                                                    setGroupPayerRole(roleOption);
+                                                    setGroupPayerId('');
+                                                }
+                                            }}
+                                            className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors ${
+                                                active
+                                                    ? 'bg-background text-foreground shadow-sm'
+                                                    : 'text-muted-foreground hover:text-foreground'
+                                            }`}
                                         >
-                                            {renderClientOptionContent(client)}
-                                        </SelectItem>
-                                    ))}
-                                </SelectContent>
-                            </Select>
+                                            {roleOption}
+                                        </button>
+                                    );
+                                })}
+                            </div>
                         </div>
-                        <div className="w-full md:w-48 space-y-1.5">
-                            <label className="text-sm font-medium text-foreground block">Fecha de Facturación</label>
-                            <Input
-                                type="date"
-                                value={groupInvoiceDate}
-                                onChange={(e) => setGroupInvoiceDate(e.target.value)}
-                            />
+
+                        <div className="flex flex-col md:flex-row gap-4 items-end">
+                            <div className="space-y-1.5 flex-1 w-full">
+                                {groupPayerRole === 'Cliente' ? (
+                                    <Select value={groupPayerId} onValueChange={setGroupPayerId}>
+                                        <SelectTrigger className="h-11">
+                                            <SelectValue placeholder="Selecciona el cliente pagador..." />
+                                        </SelectTrigger>
+                                        <SelectContent searchable searchPlaceholder="Buscar cliente por nombre o documento...">
+                                            {clients.map(client => (
+                                                <SelectItem
+                                                    key={client.id}
+                                                    value={client.id}
+                                                    displayLabel={client.fullName}
+                                                    textValue={`${client.fullName} ${client.documentId || ''} ${client.whatsapp || ''} ${client.email || ''}`}
+                                                >
+                                                    {renderClientOptionContent(client)}
+                                                </SelectItem>
+                                            ))}
+                                        </SelectContent>
+                                    </Select>
+                                ) : (
+                                    <Select value={groupPayerId} onValueChange={setGroupPayerId}>
+                                        <SelectTrigger className="h-11">
+                                            <SelectValue placeholder="Selecciona el asesor pagador..." />
+                                        </SelectTrigger>
+                                        <SelectContent searchable searchPlaceholder="Buscar asesor por nombre o teléfono...">
+                                            {advisors.map(adv => (
+                                                <SelectItem
+                                                    key={adv.id}
+                                                    value={adv.id}
+                                                    displayLabel={adv.name}
+                                                    textValue={`${adv.name} ${adv.phone || ''}`}
+                                                >
+                                                    <div className="flex items-center justify-between gap-2 w-full">
+                                                        <span className="font-medium truncate">{adv.name}</span>
+                                                        {adv.phone && (
+                                                            <span className="text-xs text-muted-foreground font-mono shrink-0">
+                                                                {adv.phone}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </SelectItem>
+                                            ))}
+                                        </SelectContent>
+                                    </Select>
+                                )}
+                            </div>
+                            <div className="w-full md:w-48 space-y-1.5">
+                                <label className="text-sm font-medium text-foreground block">Fecha de Facturación</label>
+                                <Input
+                                    type="date"
+                                    value={groupInvoiceDate}
+                                    onChange={(e) => setGroupInvoiceDate(e.target.value)}
+                                />
+                            </div>
                         </div>
                     </div>
 
-                    {!groupPayerId ? (
+                    {!groupPreviewClient ? (
                         <div className="rounded-xl border border-dashed border-border/80 bg-muted/20 py-10 px-6 text-center space-y-1.5">
                             <p className="text-sm font-medium text-foreground">
-                                {clients.length === 0 ? 'No hay clientes registrados aún' : 'Selecciona el pagador principal'}
+                                {groupPayerRole === 'Cliente'
+                                    ? (clients.length === 0 ? 'No hay clientes registrados aún' : 'Selecciona el cliente pagador principal')
+                                    : (advisors.length === 0 ? 'No hay asesores registrados aún' : 'Selecciona el asesor pagador principal')}
                             </p>
                             <p className="text-xs text-muted-foreground">
-                                Después podrás importar los servicios de otros beneficiarios y añadir ítems adicionales.
+                                Después podrás importar los servicios de beneficiarios y añadir ítems adicionales.
                             </p>
                         </div>
                     ) : (
@@ -1011,7 +1230,21 @@ export const DocumentsView = () => {
 
                             {/* Add Beneficiaries */}
                             <div className="space-y-2.5">
-                                <label className="text-sm font-medium text-foreground block">2. Importar servicios de beneficiarios</label>
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <label className="text-sm font-medium text-foreground block">2. Importar servicios de beneficiarios</label>
+                                    {groupPayerRole === 'Asesor' && advisorLinkedClients.length > 0 && (
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="outline"
+                                            onClick={handleImportAdvisorClients}
+                                            className="h-8 text-xs"
+                                        >
+                                            <Users className="mr-1.5 h-3.5 w-3.5" />
+                                            Importar clientes del asesor ({advisorLinkedClients.length})
+                                        </Button>
+                                    )}
+                                </div>
                                 <div className="flex flex-col md:flex-row gap-3 items-end p-4 bg-muted/25 rounded-xl border border-border/70">
                                     <div className="flex-1 w-full space-y-1">
                                         <span className="text-xs text-muted-foreground">Selecciona un beneficiario para importar sus servicios activos</span>
@@ -1020,7 +1253,9 @@ export const DocumentsView = () => {
                                                 <SelectValue placeholder="Seleccionar beneficiario..." />
                                             </SelectTrigger>
                                             <SelectContent searchable searchPlaceholder="Buscar beneficiario por nombre o documento...">
-                                                {clients.filter(c => c.id !== groupPayerId).map(client => (
+                                                {clients
+                                                    .filter(c => (groupPayerRole === 'Cliente' ? c.id !== groupPayerId : true))
+                                                    .map(client => (
                                                     <SelectItem
                                                         key={client.id}
                                                         value={client.id}
@@ -1044,7 +1279,9 @@ export const DocumentsView = () => {
                                 <div className="flex flex-wrap justify-between items-baseline gap-2">
                                     <h3 className="text-base font-semibold text-foreground">Detalle de la Factura</h3>
                                     <span className="text-xs text-muted-foreground">
-                                        {(groupPayerClient?.contractedServices?.length || 0)} del titular · {groupInvoice.items.length} ítems agregados
+                                        {groupPayerRole === 'Cliente'
+                                            ? `${groupPayerClient?.contractedServices?.length || 0} del titular · ${groupInvoice.items.length} ítems agregados`
+                                            : `Pagador: ${groupPayerAdvisor?.name} (Asesor) · ${groupInvoice.items.length} ítems agregados`}
                                     </span>
                                 </div>
 
@@ -1151,7 +1388,10 @@ export const DocumentsView = () => {
                                     size="lg"
                                     className="w-full sm:w-auto"
                                     onClick={() => handleOpenInvoicePreview('group')}
-                                    disabled={isGenerating}
+                                    disabled={
+                                        isGenerating ||
+                                        (groupPayerRole === 'Asesor' && groupInvoice.items.length === 0)
+                                    }
                                 >
                                     {isGenerating ? (
                                         <><Loader2 className="mr-2 h-5 w-5 animate-spin" />Generando...</>
@@ -1369,19 +1609,42 @@ export const DocumentsView = () => {
                                 Total: {formatCurrency(activePreviewSummary.totalAmount)}
                             </span>
                             {activePreviewType === 'group-csv' && (
-                                <span className="rounded bg-muted px-1.5 py-0.5 text-[11px]">
-                                    Modo CSV independiente
+                                <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground/80">
+                                    {csvPayerRole === 'Asesor' &&
+                                    advisors.some(
+                                        (a) =>
+                                            a.name.trim().toLowerCase() ===
+                                            csvPayerName.trim().toLowerCase()
+                                    )
+                                        ? 'Asesor'
+                                        : 'Ocasional'}
+                                </span>
+                            )}
+                            {activePreviewType === 'group' && groupPayerRole === 'Asesor' && (
+                                <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground/80">
+                                    Asesor
                                 </span>
                             )}
                         </div>
                     </DialogHeader>
                     <div className="flex items-center gap-3 shrink-0">
-                        {canGroupActivePreview && (
-                            <label className="inline-flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-xs font-medium text-foreground cursor-pointer select-none">
+                        {(activePreviewType === 'group' ||
+                            activePreviewType === 'group-csv' ||
+                            canGroupActivePreview) && (
+                            <label
+                                title={
+                                    canGroupActivePreview
+                                        ? 'Agrupa servicios repetidos con el mismo valor en un solo bloque'
+                                        : 'Se aplica automáticamente cuando hay 2 o más servicios iguales'
+                                }
+                                className={`inline-flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-xs font-medium text-foreground select-none ${
+                                    canGroupActivePreview ? 'cursor-pointer' : 'opacity-60 cursor-not-allowed'
+                                }`}
+                            >
                                 <Switch
                                     checked={groupSimilarServices}
                                     onCheckedChange={handleToggleGroupSimilar}
-                                    disabled={isGenerating}
+                                    disabled={isGenerating || !canGroupActivePreview}
                                 />
                                 <span className="hidden sm:inline">Agrupar servicios iguales</span>
                                 <span className="sm:hidden">Agrupar</span>
@@ -1419,13 +1682,15 @@ export const DocumentsView = () => {
                                                 groupSimilarServices={groupSimilarServices}
                                             />
                                         )}
-                                        {captureTarget === 'group' && groupPayerClient && (
+                                        {captureTarget === 'group' && groupPreviewClient && (
                                             <InvoicePreview
-                                                client={groupPayerClient}
+                                                client={groupPreviewClient}
                                                 additionalItems={groupInvoice.items}
                                                 totalAmount={groupTotalAmount}
                                                 invoiceDate={new Date(groupInvoiceDate + 'T12:00:00')}
                                                 groupSimilarServices={groupSimilarServices}
+                                                forceExtendedLayout={true}
+                                                prefixContractedWithClientName={groupPayerRole === 'Cliente'}
                                             />
                                         )}
                                         {captureTarget === 'group-csv' && ephemeralCsvPayerClient.fullName && (
@@ -1435,6 +1700,7 @@ export const DocumentsView = () => {
                                                 totalAmount={csvGroupTotalAmount}
                                                 invoiceDate={new Date(csvInvoiceDate + 'T12:00:00')}
                                                 groupSimilarServices={groupSimilarServices}
+                                                forceExtendedLayout={true}
                                             />
                                         )}
                                     </div>
@@ -1473,7 +1739,7 @@ export const DocumentsView = () => {
                         </Button>
                     </div>
                     <div className="flex flex-wrap justify-end gap-2 w-full sm:w-auto">
-                        {canWrite && activePreviewType !== 'group-csv' && (
+                        {canWrite && (
                             <Button variant="secondary" onClick={handleSaveInvoiceToStore} disabled={isGenerating || isSavingInvoice}>
                                 {isSavingInvoice ? (
                                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />

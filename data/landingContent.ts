@@ -11,7 +11,7 @@ export const carouselImages = [
     },
     { 
         id: 10, 
-        url: 'https://res.cloudinary.com/dyeppbrfl/image/upload/v1777874079/CFB_Post_3_eyfmez.jpg', 
+        url: 'https://res.cloudinary.com/dyeppbrfl/image/upload/v1797218389/CFB_Post_3_eyfmez.jpg', 
         alt: 'Calendario' 
     },
     { 

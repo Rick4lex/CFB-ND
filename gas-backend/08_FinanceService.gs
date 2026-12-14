@@ -85,10 +85,99 @@ function serializeTransactionRecord_(input, existing) {
   };
 }
 
+const INVOICE_VALID_PAYER_TYPES_ = ['CLIENT', 'ADVISOR', 'OCCASIONAL'];
+const INVOICE_VALID_SOURCES_ = ['DB', 'CSV'];
+
+/**
+ * Garantiza que la pestaña Invoices en un shard existente tenga las columnas
+ * más recientes (payerName, payerType, source) sin alterar filas previas.
+ */
+function ensureInvoicesSheetSchema_(ss) {
+  const expected = SCHEMAS[TABS.INVOICES];
+  const sheet = ensureSheetWithHeaders_(ss, TABS.INVOICES, expected);
+  const lastCol = Math.max(sheet.getLastColumn(), expected.length);
+  const rawHeaders = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  const currentHeaders = rawHeaders.map(function (h) { return asString_(h); });
+
+  const expectedByLower = {};
+  expected.forEach(function (col) {
+    expectedByLower[col.toLowerCase()] = col;
+  });
+
+  let headersChanged = false;
+  const normalized = currentHeaders.slice();
+
+  for (let i = 0; i < normalized.length; i++) {
+    const lower = normalized[i].toLowerCase();
+    if (lower && expectedByLower[lower] && normalized[i] !== expectedByLower[lower]) {
+      normalized[i] = expectedByLower[lower];
+      headersChanged = true;
+    }
+  }
+
+  expected.forEach(function (col) {
+    if (normalized.indexOf(col) === -1) {
+      const emptySlot = normalized.indexOf('');
+      if (emptySlot !== -1) {
+        normalized[emptySlot] = col;
+      } else {
+        normalized.push(col);
+      }
+      headersChanged = true;
+    }
+  });
+
+  if (headersChanged) {
+    sheet.getRange(1, 1, 1, normalized.length).setValues([normalized]);
+    sheet.setFrozenRows(1);
+    invalidateRowIndexCache_(ss, TABS.INVOICES, 'id');
+  }
+  return sheet;
+}
+
+function normalizeInvoicePayerType_(rawType, clientId) {
+  const upper = asString_(rawType).toUpperCase();
+  if (INVOICE_VALID_PAYER_TYPES_.indexOf(upper) !== -1) {
+    return upper;
+  }
+  const cid = asString_(clientId);
+  if (cid.indexOf('ADV:') === 0) return 'ADVISOR';
+  if (cid.indexOf('OCC:') === 0 || cid.indexOf('EXT:') === 0) return 'OCCASIONAL';
+  return 'CLIENT';
+}
+
+function isCrmClientPayer_(payerType, clientId) {
+  const cid = asString_(clientId);
+  if (!cid) return false;
+  if (cid.indexOf('ADV:') === 0 || cid.indexOf('OCC:') === 0 || cid.indexOf('EXT:') === 0) {
+    return false;
+  }
+  return normalizeInvoicePayerType_(payerType, cid) === 'CLIENT';
+}
+
+function derivePayerNameFallback_(payerName, clientId) {
+  const direct = asString_(payerName);
+  if (direct) return direct;
+  const cid = asString_(clientId);
+  if (cid.indexOf('OCC:') === 0 || cid.indexOf('EXT:') === 0) {
+    return cid.slice(4).trim();
+  }
+  return '';
+}
+
 function deserializeInvoiceRow_(row) {
+  const clientId = asString_(row.clientId);
+  const payerType = normalizeInvoicePayerType_(row.payerType, clientId);
+  const payerName = derivePayerNameFallback_(row.payerName, clientId);
+  const rawSource = asString_(row.source).toUpperCase();
+  const source = INVOICE_VALID_SOURCES_.indexOf(rawSource) !== -1 ? rawSource : 'DB';
+
   return {
     id: asString_(row.id),
-    clientId: asString_(row.clientId),
+    clientId: clientId,
+    payerName: payerName || undefined,
+    payerType: payerType,
+    source: source,
     date: asString_(row.date),
     dueDate: asString_(row.dueDate),
     year: asNumber_(row.year, 0),
@@ -107,9 +196,30 @@ function serializeInvoiceRecord_(input, existing) {
   const dueParts = parseDateParts_(input.dueDate || prev.dueDate || dateParts.isoDate);
   const ts = nowIso_();
 
+  let clientId = asString_(input.clientId !== undefined ? input.clientId : prev.clientId);
+  const payerType = normalizeInvoicePayerType_(
+    input.payerType !== undefined ? input.payerType : prev.payerType,
+    clientId
+  );
+  const payerName = asString_(
+    input.payerName !== undefined ? input.payerName : derivePayerNameFallback_(prev.payerName, clientId)
+  ).slice(0, 160);
+
+  if (!clientId && payerType === 'OCCASIONAL' && payerName) {
+    clientId = 'OCC:' + payerName.slice(0, 80);
+  } else if (clientId && payerType === 'ADVISOR' && clientId.indexOf('ADV:') !== 0) {
+    clientId = 'ADV:' + clientId;
+  }
+
+  const rawSource = asString_(input.source !== undefined ? input.source : prev.source).toUpperCase();
+  const source = INVOICE_VALID_SOURCES_.indexOf(rawSource) !== -1 ? rawSource : 'DB';
+
   return {
     id: asString_(input.id) || asString_(prev.id) || ('INV-' + dateParts.year + '-' + Utilities.getUuid().slice(0, 6).toUpperCase()),
-    clientId: asString_(input.clientId !== undefined ? input.clientId : prev.clientId),
+    clientId: clientId,
+    payerName: payerName,
+    payerType: payerType,
+    source: source,
     date: dateParts.isoDate,
     dueDate: dueParts.isoDate,
     year: dateParts.year,
@@ -566,17 +676,21 @@ function handleInvoicesQuery_(payload) {
   const year = validateYear_(params.year || new Date().getFullYear());
   const statusFilter = asString_(params.status);
   const clientFilter = asString_(params.clientId);
+  const payerTypeFilter = asString_(params.payerType).toUpperCase();
 
   const shardCtx = getFinanceShard_(year, { autoCreate: false });
   if (!shardCtx) {
     return { year: year, shardExists: false, items: [], total: 0 };
   }
 
+  ensureInvoicesSheetSchema_(shardCtx.ss);
+
   const items = readAllObjects_(shardCtx.ss, TABS.INVOICES)
     .map(deserializeInvoiceRow_)
     .filter(function (inv) {
       if (statusFilter && statusFilter !== 'ALL' && inv.status !== statusFilter) return false;
       if (clientFilter && inv.clientId !== clientFilter) return false;
+      if (payerTypeFilter && payerTypeFilter !== 'ALL' && inv.payerType !== payerTypeFilter) return false;
       return true;
     })
     .sort(function (a, b) { return asString_(b.date).localeCompare(asString_(a.date)); });
@@ -591,15 +705,18 @@ function handleInvoicesQuery_(payload) {
 
 /**
  * Acción API: INVOICE_UPSERT
+ * Soporta clientes CRM (CLIENT), asesores (ADVISOR) y deudores ocasionales (OCCASIONAL)
+ * sin crear ni modificar registros en la base de datos de Clientes para no-clientes.
  */
 function handleInvoiceUpsert_(payload) {
   const input = (payload && payload.invoice) ? payload.invoice : payload;
-  if (!input || !asString_(input.clientId)) {
-    throw createApiError_('VALIDATION_ERROR', 'clientId es obligatorio en la factura.');
+  if (!input || (!asString_(input.clientId) && !asString_(input.payerName))) {
+    throw createApiError_('VALIDATION_ERROR', 'El pagador (clientId o payerName) es obligatorio en la factura.');
   }
 
   const dateParts = parseDateParts_(input.date || new Date());
   const shardCtx = getFinanceShard_(dateParts.year, { autoCreate: true, origin: 'AUTO' });
+  ensureInvoicesSheetSchema_(shardCtx.ss);
 
   let existing = null;
   if (input.id) {
@@ -614,7 +731,10 @@ function handleInvoiceUpsert_(payload) {
 
   const serialized = serializeInvoiceRecord_(input, existing);
   const res = upsertObjectRow_(shardCtx.ss, TABS.INVOICES, 'id', serialized);
-  recalculateClientFinancials_(serialized.clientId);
+
+  if (isCrmClientPayer_(serialized.payerType, serialized.clientId)) {
+    recalculateClientFinancials_(serialized.clientId);
+  }
 
   return {
     action: res.action,
@@ -643,6 +763,8 @@ function handleInvoiceMarkPaid_(payload) {
     throw createApiError_('SHARD_NOT_FOUND', 'Archivo financiero no encontrado para el año ' + invoiceYear);
   }
 
+  ensureInvoicesSheetSchema_(invShard.ss);
+
   const allInvs = readAllObjects_(invShard.ss, TABS.INVOICES);
   let targetInv = null;
   for (let i = 0; i < allInvs.length; i++) {
@@ -662,17 +784,26 @@ function handleInvoiceMarkPaid_(payload) {
     };
   }
 
+  const invClientId = asString_(targetInv.clientId);
+  const invPayerType = normalizeInvoicePayerType_(targetInv.payerType, invClientId);
+  const invPayerName = derivePayerNameFallback_(targetInv.payerName, invClientId);
+  const isCrmClient = isCrmClientPayer_(invPayerType, invClientId);
+
   const payParts = parseDateParts_(paymentDate);
   const txShard = getFinanceShard_(payParts.year, { autoCreate: true, origin: 'AUTO' });
+
+  const defaultDesc = invPayerName
+    ? ('Pago cuenta de cobro ' + invoiceId + ' · ' + invPayerName)
+    : ('Pago cuenta de cobro ' + invoiceId);
 
   const txSerialized = serializeTransactionRecord_({
     date: payParts.timestamp,
     type: 'INCOME',
     amount: asNumber_(targetInv.totalAmount, 0),
-    description: asString_(payload.description) || ('Pago cuenta de cobro ' + invoiceId),
+    description: asString_(payload.description) || defaultDesc,
     categoryId: categoryId,
     sourceAccountId: sourceAccountId,
-    clientId: asString_(targetInv.clientId),
+    clientId: isCrmClient ? invClientId : '',
     documentId: invoiceId
   });
 
@@ -685,7 +816,9 @@ function handleInvoiceMarkPaid_(payload) {
   }, targetInv);
   upsertObjectRow_(invShard.ss, TABS.INVOICES, 'id', updatedInv);
 
-  recalculateClientFinancials_(updatedInv.clientId);
+  if (isCrmClient) {
+    recalculateClientFinancials_(updatedInv.clientId);
+  }
 
   return {
     alreadyPaid: false,

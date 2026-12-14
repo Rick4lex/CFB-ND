@@ -154,7 +154,8 @@ const SCHEMAS = {
     'clientId', 'documentId', 'searchKey', 'createdAt', 'updatedAt', 'deletedAt'
   ],
   Invoices: [
-    'id', 'clientId', 'date', 'dueDate', 'year', 'month', 'totalAmount',
+    'id', 'clientId', 'payerName', 'payerType', 'source',
+    'date', 'dueDate', 'year', 'month', 'totalAmount',
     'status', 'notes', 'itemsJson', 'paymentTxId', 'createdAt', 'updatedAt', 'deletedAt'
   ],
   Monthly_Rollups: [

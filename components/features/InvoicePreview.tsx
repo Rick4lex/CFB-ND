@@ -39,6 +39,8 @@ interface InvoicePreviewProps {
   totalAmount: number;
   invoiceDate?: Date;
   groupSimilarServices?: boolean;
+  forceExtendedLayout?: boolean;
+  prefixContractedWithClientName?: boolean;
 }
 
 const formatCurrencyNumber = (amount: number) =>
@@ -162,6 +164,8 @@ export function InvoicePreview({
   totalAmount: _unusedTotalAmount,
   invoiceDate = new Date(),
   groupSimilarServices = true,
+  forceExtendedLayout = false,
+  prefixContractedWithClientName = false,
 }: InvoicePreviewProps) {
   const { catalogServices } = useAppStore();
   const catalog = catalogServices || [];
@@ -173,8 +177,12 @@ export function InvoicePreview({
       const service =
         catalog.find((s) => s.id === serviceIdentifier) ||
         catalog.find((s) => s.name === serviceIdentifier);
+      const baseName = service?.name || serviceIdentifier;
       return {
-        name: service?.name || serviceIdentifier,
+        name:
+          prefixContractedWithClientName && client.fullName
+            ? `${client.fullName} - ${baseName}`
+            : baseName,
         price: service?.basePrice || 0,
       };
     }),
@@ -189,7 +197,7 @@ export function InvoicePreview({
 
   const partitioned = partitionInvoiceItems(allItems);
   const canApplyGrouping = groupSimilarServices && partitioned.groupedServices.length > 0;
-  const useExtendedLayout = allItems.length >= 6 || canApplyGrouping;
+  const useExtendedLayout = forceExtendedLayout || allItems.length >= 6 || canApplyGrouping;
 
   const nameLength = (client.fullName || '').length;
   let debtorTextSize = 'text-xl print:text-lg';
@@ -345,9 +353,9 @@ export function InvoicePreview({
               )}
             </div>
           ) : (
-            /* Sin agrupación: bloques de marca en 2 columnas + descuentos al cierre */
+            /* Sin agrupación: bloques de marca en 2 columnas (o ancho completo si es 1 ítem) + descuentos */
             <div className="space-y-2.5">
-              <div className="grid grid-cols-2 gap-2">
+              <div className={positiveItems.length === 1 ? 'grid grid-cols-1 gap-2' : 'grid grid-cols-2 gap-2'}>
                 {positiveItems.map((item, idx) => (
                   <div key={`pos-${idx}`} className="flex items-stretch">
                     <div className="bg-[#3A2E27] text-white font-semibold text-xs px-3 py-2 flex-grow rounded-l-md flex items-center gap-2 leading-tight min-w-0">

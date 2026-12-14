@@ -34,15 +34,22 @@ export interface Credential {
     notes?: string;           // Nuevo campo: Notas del acceso
 }
 
+export type InvoicePayerType = 'CLIENT' | 'ADVISOR' | 'OCCASIONAL';
+export type InvoiceSource = 'DB' | 'CSV';
+
 export interface InvoiceRecord {
   id: string;
   clientId: string;
+  payerName?: string;
+  payerType?: InvoicePayerType;
+  source?: InvoiceSource;
   date: string;
   dueDate: string;
   totalAmount: number;
   status: 'Pendiente' | 'Pagado' | 'Vencido' | 'Anulado';
   notes?: string;
   items?: { description: string; quantity: number; unitPrice: number; total: number }[];
+  paymentTxId?: string;
 }
 
 export interface Client {
