@@ -1,23 +1,46 @@
+export interface ToastOptions {
+  title: string;
+  description?: string;
+  variant?: 'default' | 'destructive';
+}
 
-import { useState, useEffect } from 'react';
+/**
+ * Función de toast a nivel de módulo con identidad referencial estable
+ * para evitar loops infinitos cuando se usa dentro de useCallback / useEffect.
+ */
+function showToast({ title, description, variant = 'default' }: ToastOptions) {
+  if (typeof document === 'undefined') return;
+
+  const div = document.createElement('div');
+  div.className = `fixed bottom-4 right-4 max-w-sm p-4 rounded-lg shadow-lg z-[9999] transition-opacity duration-300 animate-in slide-in-from-bottom-5 ${
+    variant === 'destructive' ? 'bg-red-600 text-white' : 'bg-gray-800 text-white'
+  }`;
+
+  const heading = document.createElement('h4');
+  heading.className = 'font-bold text-sm';
+  heading.textContent = title;
+  div.appendChild(heading);
+
+  if (description) {
+    const body = document.createElement('p');
+    body.className = 'text-xs mt-0.5 opacity-95';
+    body.textContent = description;
+    div.appendChild(body);
+  }
+
+  document.body.appendChild(div);
+  window.setTimeout(() => {
+    div.classList.add('opacity-0');
+    window.setTimeout(() => {
+      if (div.parentNode) {
+        div.parentNode.removeChild(div);
+      }
+    }, 300);
+  }, 3200);
+}
+
+const STABLE_TOAST_RESULT = { toast: showToast };
 
 export function useToast() {
-  const toast = ({ title, description, variant = 'default' }: { title: string; description?: string; variant?: 'default' | 'destructive' }) => {
-    // Simple alert for now as the full Toast UI component is complex
-    // In a full implementation, this would trigger a context update
-    console.log(`TOAST [${variant}]: ${title} - ${description}`);
-    
-    // Quick custom toast visualization
-    const div = document.createElement('div');
-    // MODIFICADO: z-50 cambiado a z-[9999] para asegurar que se vea sobre los modales (Dialog tiene z-1000)
-    div.className = `fixed bottom-4 right-4 p-4 rounded-lg shadow-lg z-[9999] animate-in slide-in-from-bottom-5 duration-300 ${variant === 'destructive' ? 'bg-red-600 text-white' : 'bg-gray-800 text-white'}`;
-    div.innerHTML = `<h4 class="font-bold">${title}</h4><p class="text-sm">${description || ''}</p>`;
-    document.body.appendChild(div);
-    setTimeout(() => {
-        div.classList.add('opacity-0');
-        setTimeout(() => document.body.removeChild(div), 300);
-    }, 3000);
-  };
-
-  return { toast };
+  return STABLE_TOAST_RESULT;
 }

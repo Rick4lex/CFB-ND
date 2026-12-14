@@ -158,6 +158,8 @@ export const FinanceView = () => {
   // --- Server Invoices State ---
   const [invoicesList, setInvoicesList] = useState<InvoiceRecord[]>([]);
   const [isLoadingInvoices, setIsLoadingInvoices] = useState(false);
+  const [invoicesError, setInvoicesError] = useState<string | null>(null);
+  const invoicesSeqRef = useRef(0);
   const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<'ALL' | 'Pendiente' | 'Pagado' | 'Vencido'>('ALL');
   const [invoicePayerTypeFilter, setInvoicePayerTypeFilter] = useState<'ALL' | InvoicePayerType>('ALL');
   const [detailInvoiceTarget, setDetailInvoiceTarget] = useState<InvoiceRecord | null>(null);
@@ -321,21 +323,29 @@ export const FinanceView = () => {
 
   const fetchInvoices = useCallback(async () => {
     if (!isAuthenticated) return;
+    const seq = ++invoicesSeqRef.current;
     setIsLoadingInvoices(true);
+    setInvoicesError(null);
     try {
       const res = await gasClient.invoicesQuery({
         year: selectedFinanceYear,
         status: invoiceStatusFilter === 'ALL' ? undefined : invoiceStatusFilter,
       });
+      if (seq !== invoicesSeqRef.current) return;
       setInvoicesList(res.items || []);
     } catch (err: any) {
+      if (seq !== invoicesSeqRef.current) return;
+      const msg = err?.message || 'No se pudieron consultar las facturas del ejercicio.';
+      setInvoicesError(msg);
       toast({
         variant: 'destructive',
         title: 'Error cargando Facturas',
-        description: err?.message || 'No se pudieron consultar las facturas del ejercicio.',
+        description: msg,
       });
     } finally {
-      setIsLoadingInvoices(false);
+      if (seq === invoicesSeqRef.current) {
+        setIsLoadingInvoices(false);
+      }
     }
   }, [isAuthenticated, selectedFinanceYear, invoiceStatusFilter, toast]);
 
@@ -1611,6 +1621,15 @@ export const FinanceView = () => {
             </CardHeader>
 
             <CardContent>
+              {invoicesError && (
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                  <span>{invoicesError}</span>
+                  <Button size="sm" variant="outline" className="h-7 text-xs" onClick={fetchInvoices}>
+                    <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
+                    Reintentar
+                  </Button>
+                </div>
+              )}
               <div className="border rounded-md overflow-x-auto bg-background">
                 <Table>
                   <TableHeader className="bg-muted/50">

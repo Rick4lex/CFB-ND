@@ -683,8 +683,6 @@ function handleInvoicesQuery_(payload) {
     return { year: year, shardExists: false, items: [], total: 0 };
   }
 
-  ensureInvoicesSheetSchema_(shardCtx.ss);
-
   const items = readAllObjects_(shardCtx.ss, TABS.INVOICES)
     .map(deserializeInvoiceRow_)
     .filter(function (inv) {
